@@ -12,10 +12,16 @@
 #include "loading_overlay.hpp"
 #include <Settings.hpp>
 #include <borealis.hpp>
+#include <chrono>
 #include <optional>
 #include "GameStreamClient.hpp"
 #include "MoonlightSession.hpp"
 #include "two_finger_scroll_recognizer.hpp"
+#ifdef __SWITCH2__
+#include <memory>
+
+class Switch2Clocks;
+#endif
 
 class StreamingView : public brls::Box {
   public:
@@ -30,8 +36,6 @@ class StreamingView : public brls::Box {
 
     void terminate(bool terminateApp);
 
-    bool draw_stats = false;
-
     Host getHost() { return host; }
 
     AppInfo getApp() { return app; }
@@ -45,16 +49,38 @@ class StreamingView : public brls::Box {
     KeyboardView* keyboard = nullptr;
     bool blocked = false;
     bool terminated = false;
+    bool disconnectComboHeld = false;
+    bool terminationReported = false;
     bool tempInputLock = false;
     brls::Event<brls::KeyState>::Subscription keysSubscription;
     int touchScrollCounter = 0;
     size_t bottombarDelayTask = -1;
     bool m_use_hdr = false;
     TwoFingerScrollGestureRecognizer* scrollTouchRecognizer = nullptr;
+    brls::Event<bool>::Subscription windowFocusSubscription;
+    bool windowFocused = true;
+
+    void onWindowFocusChanged(bool focused);
+    void reportTermination();
+
+    std::string buildStatsText();
+    std::string buildCompactStatsText();
+    std::string buildFrameCounterText();
+    uint64_t frameCounterSecond = 0;
+    uint32_t frameCounterLostBase = 0;
+    uint32_t frameCounterLost = 0;
+#ifdef __SWITCH2__
+    std::unique_ptr<Switch2Clocks> clocks;
+    void updateClocks();
+#endif
+    std::string statsText;
+    std::chrono::steady_clock::time_point statsTextTime{};
+    float statsBounds[4] = {0, 0, 0, 0};
 
     void handleInput();
     void handleOverlayCombo();
     void handleMouseInputCombo();
+    void handleDisconnectCombo();
     void addKeyboard();
     void removeKeyboard();
 };

@@ -28,11 +28,15 @@
 
 namespace {
 
-void applyVolume(short* buffer, size_t sampleCount, int volume) {
-    if (volume >= 100) {
-        return;
+int audioBytesForDurationMs(int sampleRate, int channels, int milliseconds) {
+    if (sampleRate <= 0 || channels <= 0 || milliseconds <= 0) {
+        return 0;
     }
 
+    return (sampleRate * channels * static_cast<int>(sizeof(short)) * milliseconds) / 1000;
+}
+
+void applyVolume(short* buffer, size_t sampleCount, int volume) {
     for (size_t i = 0; i < sampleCount; i++) {
         const int scaled = (static_cast<int>(buffer[i]) * volume) / 100;
         buffer[i] = static_cast<short>(std::min<int>(SHRT_MAX, std::max<int>(SHRT_MIN, scaled)));
@@ -57,25 +61,61 @@ int SDLAudioRenderer::init(int audio_configuration,
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = opus_config->sampleRate;
+#if defined(__SDL3__)
+    want.format = SDL_AUDIO_S16LE;
+#else
     want.format = AUDIO_S16LSB;
+#endif
     want.channels = opus_config->channelCount;
 
-    // Latest SDL2 Switch port broke audio for lower asmples
+    int wantSamples = std::max(480, opus_config->samplesPerFrame);
+    int haveSamples = wantSamples;
+#if defined(__SDL3__)
+    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
+    dev = stream ? SDL_GetAudioStreamDevice(stream) : 0;
+    if (stream && !SDL_GetAudioDeviceFormat(dev, &have, &haveSamples)) {
+        have = want;
+    }
+#else
+    // Latest SDL2 Switch port broke audio for lower samples
 #if defined(PLATFORM_SWITCH)
+    wantSamples = 4096;
     want.samples = 4096;
 #else
-    want.samples = std::max(480, opus_config->samplesPerFrame); //1024;
+    want.samples = wantSamples;
 #endif
-
-    dev =
-        SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    haveSamples = have.samples;
+#endif
     if (dev == 0) {
         brls::Logger::error("Failed to open audio: %s\n", SDL_GetError());
         return -1;
     } else {
         if (have.format != want.format) // we let this one thing change.
             brls::Logger::error("We didn't get requested audio format.\n");
+
+    #if defined(PLATFORM_SWITCH)
+        audioOverflowBytes = 24000;
+    #elif defined(PLATFORM_APPLE)
+        // CoreAudio backends can batch callbacks enough that a fixed 16 KB
+        // threshold is only a tiny latency window.
+        audioOverflowBytes =
+            std::max(48000, audioBytesForDurationMs(have.freq, have.channels, 250));
+    #else
+        audioOverflowBytes = 16000;
+    #endif
+
+        brls::Logger::info(
+            "SDL audio: want {} Hz, {} ch, {} samples; got {} Hz, {} ch, {} samples; overflow threshold {} bytes",
+            want.freq, (int)want.channels, wantSamples,
+            have.freq, (int)have.channels, haveSamples,
+            audioOverflowBytes);
+
+#if defined(__SDL3__)
+        SDL_ResumeAudioStreamDevice(stream);
+#else
         SDL_PauseAudioDevice(dev, 0); // start audio playing.
+#endif
     }
 
     return 0;
@@ -85,7 +125,13 @@ void SDLAudioRenderer::cleanup() {
     if (decoder != nullptr)
         opus_multistream_decoder_destroy(decoder);
 
+#if defined(__SDL3__)
+    if (stream)
+        SDL_DestroyAudioStream(stream);
+    stream = nullptr;
+#else
     SDL_CloseAudioDevice(dev);
+#endif
 }
 
 void SDLAudioRenderer::decode_and_play_sample(char* sample_data,
@@ -107,19 +153,26 @@ void SDLAudioRenderer::decode_and_play_sample(char* sample_data,
                 static_cast<size_t>(decodeLen) * channelCount,
                 Settings::instance().get_volume());
 
-#if defined(PLATFORM_SWITCH)
-    int bufferOverflow = 24000;
+    const int frameBytes = decodeLen * channelCount * static_cast<int>(sizeof(short));
+#if defined(__SDL3__)
+    const int queuedAudioSize = SDL_GetAudioStreamQueued(stream);
 #else
-    int bufferOverflow = 16000;
+    const Uint32 queuedAudioSize = SDL_GetQueuedAudioSize(dev);
 #endif
-
-    if (SDL_GetQueuedAudioSize(dev) > bufferOverflow) {
+    if (queuedAudioSize > static_cast<decltype(queuedAudioSize)>(audioOverflowBytes)) {
         // clear audio queue to avoid big audio delay
         // average values are close to bufferOverflow bytes
+#if defined(__SDL3__)
+        SDL_ClearAudioStream(stream);
+#else
         SDL_ClearQueuedAudio(this->dev);
+#endif
     }
-    SDL_QueueAudio(dev, pcmBuffer,
-                    decodeLen * channelCount * sizeof(short));
+#if defined(__SDL3__)
+    SDL_PutAudioStreamData(stream, pcmBuffer, frameBytes);
+#else
+    SDL_QueueAudio(dev, pcmBuffer, frameBytes);
+#endif
 }
 
 int SDLAudioRenderer::capabilities() {

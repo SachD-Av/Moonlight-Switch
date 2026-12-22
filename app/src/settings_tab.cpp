@@ -11,9 +11,17 @@
 
 #include "settings_tab.hpp"
 #include "Settings.hpp"
+#include "MouseScrollSettings.hpp"
+#include "SystemButtonSettings.hpp"
 #include "helper.hpp"
 #include "button_selecting_dialog.hpp"
 #include "mapping_layout_editor.hpp"
+#include "halfcon_mapping_view.hpp"
+#include "UpscalingSupport.hpp"
+#ifdef __SWITCH2__
+#include "Switch2VideoDecoder.hpp"
+#endif
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 
@@ -33,13 +41,60 @@
 
 using namespace brls::literals;
 
+namespace {
+void updateStrengthControl(BooleanSliderCell* cell,
+                           bool enabled, const std::string& detailText) {
+    cell->setSliderVisibility(enabled ? brls::Visibility::VISIBLE
+                                      : brls::Visibility::GONE);
+    cell->setValueText(enabled ? detailText : "");
+}
+
+float sliderProgressToDitheringStrength(float progress) {
+    return static_cast<float>(int(progress * 9.0f + 0.5f) + 1);
+}
+
+float ditheringStrengthToSliderProgress(float strength) {
+    if (strength < 1.0f)
+        strength = 1.0f;
+    else if (strength > 10.0f)
+        strength = 10.0f;
+
+    return (strength - 1.0f) / 9.0f;
+}
+
+std::string getDitheringStrengthText(float strength) {
+    return std::to_string(int(strength));
+}
+
+std::string getRcasStrengthText(float strength) {
+    return std::to_string(int(strength * 100.0f)) + "%";
+}
+
+#ifdef __SWITCH2__
+int codecFormats(VideoCodec codec) {
+    switch (codec) {
+    case H265:
+        return VIDEO_FORMAT_MASK_H265;
+    case AV1:
+        return VIDEO_FORMAT_MASK_AV1;
+    default:
+        return VIDEO_FORMAT_MASK_H264;
+    }
+}
+#endif
+}
+
 #if defined(__SWITCH__)
 std::vector<std::string> audio_backends {
     "Audren",
 };
-#elif defined(__SDL2__)
+#elif defined(__SDL2__) || defined(__SDL3__)
 std::vector<std::string> audio_backends {
+#if defined(__SDL3__)
+    "SDL3",
+#else
     "SDL2",
+#endif
 };
 #else
 std::vector<std::string> audio_backends;
@@ -51,10 +106,18 @@ SettingsTab::SettingsTab() {
     this->inflateFromXMLRes("xml/tabs/settings.xml");
 
     std::vector<std::string> resolutions = {
-        "settings/resolution_native"_i18n, "360p", "480p", "720p", "1080p",
-// #if !defined(PLATFORM_SWITCH)
-        "1440p"
-// #endif
+        "settings/resolution_native"_i18n,
+        "360p",
+        "480p",
+        "540p",
+        "720p",
+        "1080p",
+#if !defined(__PSV__)
+        "1440p",
+#endif
+#ifdef __SWITCH2__
+        "2160p (4K)",
+#endif
     };
     resolution->setText("settings/resolution"_i18n);
     resolution->setData(resolutions);
@@ -62,14 +125,23 @@ SettingsTab::SettingsTab() {
         GET_SETTINGS(resolution, -1, 0);
         GET_SETTINGS(resolution, 360, 1);
         GET_SETTINGS(resolution, 480, 2);
-        GET_SETTINGS(resolution, 720, 3);
-        GET_SETTINGS(resolution, 1080, 4);
-        GET_SETTINGS(resolution, 1440, 5);
+        GET_SETTINGS(resolution, 540, 3);
+        GET_SETTINGS(resolution, 720, 4);
+        GET_SETTINGS(resolution, 1080, 5);
+#if !defined(__PSV__)
+        GET_SETTINGS(resolution, 1440, 6);
+#endif
+#ifdef __SWITCH2__
+        GET_SETTINGS(resolution, 2160, 7);
+#endif
         DEFAULT;
     }
 
     std::vector<std::string> nativeResolutionScales = {
-        "0.5x", "0.75x", "1.0x", "2.0x"
+        "0.5x", "0.75x", "1.0x",
+#if !defined(__PSV__)
+        "2.0x",
+#endif
     };
     resolutionScale->setText("settings/resolution_scale"_i18n);
     resolutionScale->setData(nativeResolutionScales);
@@ -77,7 +149,9 @@ SettingsTab::SettingsTab() {
         GET_SETTINGS(resolutionScale, 50, 0);
         GET_SETTINGS(resolutionScale, 75, 1);
         GET_SETTINGS(resolutionScale, 100, 2);
+#if !defined(__PSV__)
         GET_SETTINGS(resolutionScale, 200, 3);
+#endif
         default:
             resolutionScale->setSelection(2);
             break;
@@ -87,10 +161,84 @@ SettingsTab::SettingsTab() {
             SET_SETTING(0, set_native_resolution_scale(50));
             SET_SETTING(1, set_native_resolution_scale(75));
             SET_SETTING(2, set_native_resolution_scale(100));
+#if !defined(__PSV__)
             SET_SETTING(3, set_native_resolution_scale(200));
+#endif
             DEFAULT;
         }
     });
+
+#ifdef SUPPORT_UPSCALING
+    if (!isVideoUpscalingSupported()) {
+        imageAdjustmentsHeader->removeFromSuperView(true);
+        dithering->removeFromSuperView(true);
+        upscaling->removeFromSuperView(true);
+        upscalingMode->removeFromSuperView(true);
+        rcas->removeFromSuperView(true);
+    } else {
+        auto updateDitheringControls = [this](bool enabled) {
+            updateStrengthControl(dithering, enabled,
+                                  getDitheringStrengthText(
+                                      Settings::instance().dithering_strength()));
+        };
+        auto updateRcasControls = [this](bool enabled) {
+            updateStrengthControl(rcas, enabled,
+                                  getRcasStrengthText(
+                                      Settings::instance().rcas_strength()));
+        };
+
+        dithering->init("settings/dithering"_i18n, Settings::instance().dithering(),
+                        [updateDitheringControls](bool value) {
+                            Settings::instance().set_dithering(value);
+                            updateDitheringControls(value);
+                        });
+        const float ditheringStrength = Settings::instance().dithering_strength();
+        dithering->getProgressEvent()->subscribe([this](float value) {
+            const float strength = sliderProgressToDitheringStrength(value);
+            Settings::instance().set_dithering_strength(strength);
+            updateStrengthControl(dithering,
+                                  Settings::instance().dithering(),
+                                  getDitheringStrengthText(strength));
+        });
+        dithering->setProgress(
+            ditheringStrengthToSliderProgress(ditheringStrength));
+        updateDitheringControls(Settings::instance().dithering());
+
+#if defined(PLATFORM_APPLE) && !defined(PLATFORM_TVOS)
+        upscaling->removeFromSuperView(true);
+        upscalingMode->init(
+            "settings/upscaling"_i18n,
+            {"hints/off"_i18n, "MetalFX", "FSR1"},
+            (int)Settings::instance().upscaling_mode(),
+            [](int value) { Settings::instance().set_upscaling_mode((UpscalingMode)value); });
+#else
+        upscalingMode->removeFromSuperView(true);
+        upscaling->init("settings/upscaling"_i18n, Settings::instance().upscaling(),
+                        [](bool value) { Settings::instance().set_upscaling(value); });
+#endif
+        rcas->init("settings/rcas_sharpening"_i18n, Settings::instance().rcas(),
+                   [updateRcasControls](bool value) {
+                       Settings::instance().set_rcas(value);
+                       updateRcasControls(value);
+                   });
+
+        const float rcasStrength = Settings::instance().rcas_strength();
+        rcas->getProgressEvent()->subscribe([this](float value) {
+            Settings::instance().set_rcas_strength(value);
+            updateStrengthControl(rcas,
+                                  Settings::instance().rcas(),
+                                  getRcasStrengthText(value));
+        });
+        rcas->setProgress(rcasStrength);
+        updateRcasControls(Settings::instance().rcas());
+    }
+#else
+    imageAdjustmentsHeader->removeFromSuperView(true);
+    dithering->removeFromSuperView(true);
+    upscaling->removeFromSuperView(true);
+    upscalingMode->removeFromSuperView(true);
+    rcas->removeFromSuperView(true);
+#endif
 
     auto updateNativeResolutionScaleVisibility = [this]() {
         resolutionScale->setVisibility(
@@ -104,38 +252,67 @@ SettingsTab::SettingsTab() {
             SET_SETTING(0, set_resolution(-1));
             SET_SETTING(1, set_resolution(360));
             SET_SETTING(2, set_resolution(480));
-            SET_SETTING(3, set_resolution(720));
-            SET_SETTING(4, set_resolution(1080));
-            SET_SETTING(5, set_resolution(1440));
+            SET_SETTING(3, set_resolution(540));
+            SET_SETTING(4, set_resolution(720));
+            SET_SETTING(5, set_resolution(1080));
+#if !defined(__PSV__)
+            SET_SETTING(6, set_resolution(1440));
+#endif
+#ifdef __SWITCH2__
+            SET_SETTING(7, set_resolution(2160));
+#endif
             DEFAULT;
         }
         updateNativeResolutionScaleVisibility();
     });
 
+#if defined(__PSV__)
     std::vector<std::string> fpss = {
-        "30", 
-        "40", 
-        "60", 
-// #if !defined(PLATFORM_SWITCH)
+        "24",
+        "30",
+        "40",
+        "50",
+        "60",
+    };
+#else
+    std::vector<std::string> fpss = {
+        "30",
+        "40",
+        "60",
         "120",
-// #endif
-        };
+    };
+#endif
     fps->setText("settings/fps"_i18n);
     fps->setData(fpss);
-    int i = 0;
     switch (Settings::instance().fps()) {
+#if defined(__PSV__)
+        GET_SETTINGS(fps, 24, 0);
+        GET_SETTINGS(fps, 30, 1);
+        GET_SETTINGS(fps, 40, 2);
+        GET_SETTINGS(fps, 50, 3);
+        GET_SETTINGS(fps, 60, 4);
+#else
         GET_SETTINGS(fps, 30, 0);
         GET_SETTINGS(fps, 40, 1);
         GET_SETTINGS(fps, 60, 2);
         GET_SETTINGS(fps, 120, 3);
+#endif
         DEFAULT;
     }
     fps->getEvent()->subscribe([](int selected) {
         switch (selected) {
+#if defined(__PSV__)
+            SET_SETTING(0, set_fps(24));
+            SET_SETTING(1, set_fps(30));
+            SET_SETTING(2, set_fps(40));
+            SET_SETTING(3, set_fps(50));
+            SET_SETTING(4, set_fps(60));
+#else
             SET_SETTING(0, set_fps(30));
             SET_SETTING(1, set_fps(40));
             SET_SETTING(2, set_fps(60));
             SET_SETTING(3, set_fps(120));
+#endif
             DEFAULT;
         }
     });
@@ -161,14 +338,31 @@ SettingsTab::SettingsTab() {
         }
     });
 
+#ifdef __SWITCH2__
+    // Offer the codecs the decoder takes, in hardware or through FFmpeg.
+    std::vector<VideoCodec> supportedCodecs;
+    for (VideoCodec candidate : {H264, H265, AV1}) {
+        if (codecFormats(candidate) & (Switch2VideoDecoder::hardwareFormats() |
+                                       Switch2VideoDecoder::softwareFormats()))
+            supportedCodecs.push_back(candidate);
+    }
+#else
     std::vector<VideoCodec> supportedCodecs = {
         H264,
+#if !defined(__PSV__)
         H265,
+#endif
     };
+#endif
 
     std::vector<std::string> supportedCodecNames;
     for (int i = 0; i < supportedCodecs.size(); i++) {
-        supportedCodecNames.push_back(getVideoCodecName(supportedCodecs[i]));
+        std::string name = getVideoCodecName(supportedCodecs[i]);
+#ifdef __SWITCH2__
+        if (!(codecFormats(supportedCodecs[i]) & Switch2VideoDecoder::hardwareFormats()))
+            name += " (software)";
+#endif
+        supportedCodecNames.push_back(name);
     }
 
     auto it = find(supportedCodecs.begin(), supportedCodecs.end(), Settings::instance().video_codec());
@@ -179,10 +373,14 @@ SettingsTab::SettingsTab() {
         selected = index;
     }
 
-    codec->init("settings/video_codec"_i18n, supportedCodecNames,
-                selected, [supportedCodecs](int selected) {
-                    Settings::instance().set_video_codec(supportedCodecs[selected]);
-                });
+    codec->init("settings/video_codec"_i18n, supportedCodecNames, selected,
+        [this, supportedCodecs](int selected)
+        {
+            Settings::instance().set_video_codec(supportedCodecs[selected]);
+#ifdef __SWITCH2__
+            updateHwDecoding(supportedCodecs[selected]);
+#endif
+        });
 
     requestHdr->init("settings/request_hdr"_i18n, Settings::instance().request_hdr(),
                      [](bool value) { Settings::instance().set_request_hdr(value); });
@@ -192,11 +390,31 @@ SettingsTab::SettingsTab() {
  #endif
 
     hwDecoding->init("settings/use_hw_decoding"_i18n, Settings::instance().use_hw_decoding(),
-                     [](bool value) { Settings::instance().set_use_hw_decoding(value); });
+        [](bool value) { Settings::instance().set_use_hw_decoding(value); });
 
+#if defined(__SWITCH2__)
+    updateHwDecoding(supportedCodecs[selected]);
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+    hwDecoding->setEnabled(true);
+#else
     hwDecoding->setEnabled(false);
+#endif
 
-#if defined(PLATFORM_SWITCH)
+#ifdef __SWITCH2__
+    powerProfile->init("settings/power"_i18n,
+                       {"settings/power_auto"_i18n, "settings/power_battery_saver"_i18n,
+                        "settings/power_performance"_i18n},
+                       (int)Settings::instance().power_profile(),
+                       [](int selected) {
+                           Settings::instance().set_power_profile((PowerProfile)selected);
+                       });
+#else
+    powerProfile->removeFromSuperView(true);
+#endif
+
+#if defined(__PSV__)
+    const float mbpsMaxLimit = 20000;
+#elif defined(PLATFORM_SWITCH)
     const float mbpsMaxLimit = 100000;
 #else
     const float mbpsMaxLimit = 150000;
@@ -219,7 +437,7 @@ SettingsTab::SettingsTab() {
 #if defined(__SWITCH__)
     audioBackend->init("settings/audio_backend"_i18n, audio_backends, 0,
                        [](int) { Settings::instance().set_audio_backend(AUDREN); });
-#elif defined(__SDL2__)
+#elif defined(__SDL2__) || defined(__SDL3__)
     audioBackend->init("settings/audio_backend"_i18n, audio_backends, Settings::instance().audio_backend(),
                        [](int selected) { Settings::instance().set_audio_backend((AudioBackend)selected); });
 #else
@@ -249,10 +467,19 @@ SettingsTab::SettingsTab() {
     layouts.push_back("settings/keys_mapping_create_new"_i18n);
 
     swapGame->setText("settings/keys_mapping_title"_i18n);
-    swapGame->setDetailTextColor(
-        Application::getTheme()["brls/list/listItem_value_color"]);
-    swapGame->setDetailText(
-        layouts[Settings::instance().get_current_mapping_layout()]);
+#ifdef __SWITCH__
+    halfconMapping->setText("halfcon/title"_i18n);
+    halfconMapping->registerClickAction(
+        [this](View*)
+        {
+            this->present(new HalfConMappingView());
+            return true;
+        });
+#else
+    halfconMapping->setVisibility(Visibility::GONE);
+#endif
+    swapGame->setDetailTextColor(Application::getTheme()["brls/list/listItem_value_color"]);
+    swapGame->setDetailText(layouts[Settings::instance().get_current_mapping_layout()]);
 
     swapGame->registerClickAction([this](View* view) {
         auto layouts = *Settings::instance().get_mapping_laouts();
@@ -416,7 +643,7 @@ SettingsTab::SettingsTab() {
 #else
     guideBySystemButton->init(
         "settings/use_system_button"_i18n,
-        {"hints/off"_i18n, "settings/buttons/screenshot"_i18n, "settings/buttons/home"_i18n},
+        systemButtonOptions(),
         (int) Settings::instance().get_guide_system_button(), [this](int value) {
             if (value != 0 && Settings::instance().get_overlay_system_button() == (ButtonOverrideType) value) {
                 brls::sync([this, value](){
@@ -438,7 +665,7 @@ SettingsTab::SettingsTab() {
 
     overlayBySystemButton->init(
         "settings/use_system_button"_i18n,
-        {"hints/off"_i18n, "settings/buttons/screenshot"_i18n, "settings/buttons/home"_i18n},
+        systemButtonOptions(),
         (int) Settings::instance().get_overlay_system_button(), [this](int value) {
             if (value != 0 && Settings::instance().get_guide_system_button() == (ButtonOverrideType) value) {
                 brls::sync([this, value](){
@@ -506,6 +733,31 @@ SettingsTab::SettingsTab() {
                 options.buttons = buttons;
                 Settings::instance().set_mouse_input_options(options);
                 setupButtonsSelectorCell(mouseInputButtons, buttons);
+            });
+
+        dialog->open();
+        return true;
+    });
+
+    disconnectTime->init(
+        "settings/disconnect_time"_i18n,
+        {"settings/overlay_zero_time"_i18n, "1", "2", "3", "4", "5"},
+        Settings::instance().disconnect_options().holdTime, [](int value) {
+            auto options = Settings::instance().disconnect_options();
+            options.holdTime = value;
+            Settings::instance().set_disconnect_options(options);
+        });
+
+    disconnectButtons->setText("settings/overlay_buttons"_i18n);
+    setupButtonsSelectorCell(
+        disconnectButtons, Settings::instance().disconnect_options().buttons);
+    disconnectButtons->registerClickAction([this](View*) {
+        ButtonSelectingDialog* dialog = ButtonSelectingDialog::create(
+            "settings/disconnect_setup_message"_i18n, [this](auto buttons) {
+                auto options = Settings::instance().disconnect_options();
+                options.buttons = buttons;
+                Settings::instance().set_disconnect_options(options);
+                setupButtonsSelectorCell(disconnectButtons, buttons);
             });
 
         dialog->open();
@@ -587,12 +839,29 @@ SettingsTab::SettingsTab() {
         Settings::instance().set_mouse_speed_multiplier(value * 100);
     });
     mouseSpeedSlider->setProgress(mouseProgress);
+    setupMouseScrollSettings(mouseScrollHeader, mouseScrollSlider);
 
     writeLog->init("settings/debugging_view"_i18n,
                    Settings::instance().write_log(), [](bool value) {
                        Settings::instance().set_write_log(value);
                        brls::Application::enableDebuggingView(value);
                    });
+
+    streamStats->init("settings/stream_stats"_i18n,
+                      {"hints/off"_i18n, "settings/stream_stats_compact"_i18n,
+                       "settings/stream_stats_detailed"_i18n},
+                      (int)Settings::instance().stream_stats_mode(),
+                      [](int selected) {
+                          Settings::instance().set_stream_stats_mode(
+                              (StreamStatsMode)selected);
+                      });
+}
+
+void SettingsTab::willAppear(bool resetState)
+{
+    Box::willAppear(resetState);
+    mouseSpeedSlider->setProgress(Settings::instance().get_mouse_speed_multiplier() / 100.0f);
+    refreshMouseScrollSettings(mouseScrollSlider);
 }
 
 void SettingsTab::updateDeadZoneItems() {
@@ -644,3 +913,11 @@ SettingsTab::getColorFromButtons(std::vector<brls::ControllerButton> buttons) {
 SettingsTab::~SettingsTab() { Settings::instance().save(); }
 
 brls::View* SettingsTab::create() { return new SettingsTab(); }
+
+#ifdef __SWITCH2__
+void SettingsTab::updateHwDecoding(VideoCodec selectedCodec) {
+    const bool hardware = codecFormats(selectedCodec) & Switch2VideoDecoder::hardwareFormats();
+    hwDecoding->setOn(hardware);
+    hwDecoding->setEnabled(false);
+}
+#endif

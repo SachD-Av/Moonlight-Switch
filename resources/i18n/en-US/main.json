@@ -1,4 +1,14 @@
 {
+    "halfcon": {
+        "title": "Half-con mapping layout",
+        "left": "Left Joy-Con",
+        "right": "Right Joy-Con",
+        "unmapped": "Not mapped",
+        "reset": "Reset defaults",
+        "select": "Select",
+        "start": "Start",
+        "guide": "Guide"
+    },
     "about": {
         "about": "Moonlight-Switch is a third-party game streaming client based on Moonlight-Common-C for the Nintendo Switch",
         "link_gbatemp": "GbaTemp Page",
@@ -19,8 +29,12 @@
         "connect": "Connect",
         "host_ip": "Host IP",
         "manual": "Manual",
+        "pair_expires": "The PIN expires in {}",
+        "pair_in_progress": "Another device is already pairing with this host",
         "pair_postfix": " on your host device",
         "pair_prefix": "Pair up\n\nEnter ",
+        "pair_timeout": "Pairing timed out\nEnter the PIN on your host and try again",
+        "pair_wrong_pin": "Incorrect PIN\nTry pairing again",
         "paired_error": "Already paired\nConfiguration has been updated",
         "search": "Search",
         "search_error": "Search is unavailable",
@@ -54,8 +68,16 @@
         "dialog_header": "Error",
         "host_not_found": "Host PC not found...",
         "ip_not_obtained": "Can't obtain IP address...",
+        "no_video": "The PC sent no video\nCheck that its firewall lets the video port through, then try again",
         "stream_start": "Failed to start stream...",
         "unknown_error": "Unknown problem has been occured..."
+    },
+    "forwarder": {
+        "install_failed": "Forwarder install failed\n0x{:X}",
+        "installed": "Forwarder installed",
+        "make": "Make forwarder",
+        "open_shortcuts": "Open Shortcuts",
+        "shortcuts_message": "This app can use the Shortcuts app to create launch actions."
     },
     "hints": {
         "back": "Back",
@@ -65,6 +87,7 @@
         "submit": "Done"
     },
     "host": {
+        "cert_changed": "The host's certificate has changed\nRemove this host and pair it again",
         "connect": "Connect",
         "fetching": "Fetching...",
         "ready": "Ready",
@@ -99,6 +122,7 @@
         "audio_backend": "Audio driver",
         "av1": "AV1 (Experimental)",
         "buttons": {
+            "chat": "Chat (C)",
             "home": "Home",
             "screenshot": "Screenshot"
         },
@@ -111,6 +135,9 @@
         "debug": "Debug",
         "debugging_view": "Show debugging view",
         "decoder_threads": "Decoder Threads",
+        "disconnect": "Disconnect from stream",
+        "disconnect_setup_message": "Press keys you'd like to use to disconnect from the stream:\n\n",
+        "disconnect_time": "Hold to disconnect in seconds",
         "fps": "FPS",
         "guide_key": "Guide key (clicks immediately)",
         "guide_key_buttons": "Buttons combination",
@@ -134,17 +161,29 @@
         "mouse_input": "Mouse input mode",
         "mouse_input_setup_message": "Press keys you'd like to use to open Mouse input mode:\n\n",
         "mouse_speed": "Mouse acceleration",
+        "mouse_scroll_sensitivity": "Scroll sensitivity",
         "overlay": "Ingame overlay",
         "overlay_buttons": "Buttons combination",
         "overlay_setup_message": "Press keys you'd like to use to open Overlay:\n\n",
         "overlay_time": "Hold to open in seconds",
         "overlay_zero_time": "0 (Immediately)",
         "paop": "Play Audio on PC",
+        "power": "Power",
+        "power_auto": "Auto",
+        "power_battery_saver": "Battery saver",
+        "power_performance": "Performance",
         "quality": "Quality (Higher settings requires CPU overclock)",
         "request_hdr": "Request HDR Video",
         "resolution": "Resolution",
         "resolution_native": "Native",
         "resolution_scale": "Scale",
+        "image_adjustments": "Image Adjustments",
+        "dithering": "Dithering",
+        "stream_stats": "Stream statistics",
+        "stream_stats_compact": "Compact",
+        "stream_stats_detailed": "Detailed",
+        "upscaling": "Upscale lower resolutions",
+        "rcas_sharpening": "RCAS sharpening",
         "rumble_force": "Rumble force",
         "single_joycon": "Single Joycon",
         "stream_settings": "Stream settings",
@@ -164,7 +203,6 @@
     },
     "streaming": {
         "connection": "Connection",
-        "debug_info": "Debug info",
         "disconnect": "Disconnect",
         "esc": "ESC button",
         "input": "Input",
@@ -173,6 +211,7 @@
         "mouse_input": "Enter mouse input mode",
         "mouse_speed": "Mouse acceleration",
         "options": "Options",
+        "oversize_keyframes": "The host's keyframes are too big for the decoder. Lower the bitrate.",
         "show_logs": "Show logs",
         "terminate": "Terminate app",
         "volume": "Volume"
@@ -181,7 +220,27 @@
         "about": "About",
         "add_host": "Add host",
         "favorites": "Favorites",
-        "settings": "Settings"
+        "settings": "Settings",
+        "vpn": "VPN"
     },
-    "title": "Moonlight"
+    "title": "Moonlight",
+    "vpn": {
+        "wg_connect": "Connect with WireGuard",
+        "wg_config": "Configuration file",
+        "wg_config_missing": "Not found: sdmc:/config/moonlight-wireguard/wg0.conf",
+        "wg_hint": "Copy a standard WireGuard client file (.conf) to sdmc:/config/moonlight-wireguard/wg0.conf, connect, then add your PC by IP in \"Add host\".",
+        "nb_connect": "Connect with NetBird",
+        "nb_server": "Server URL",
+        "nb_server_hint": "Management server URL",
+        "nb_key": "Setup Key",
+        "nb_key_hint": "Your NetBird setup key",
+        "nb_missing": "Configure server + key first",
+        "disconnected": "Disconnected",
+        "connected_wg": "Connected (WireGuard)",
+        "connected_nb": "Connected (NetBird)",
+        "connecting": "Connecting to VPN...",
+        "disconnecting": "Disconnecting from VPN...",
+        "failed": "Connection failed",
+        "other_active": "Disconnect the active VPN first"
+    }
 }

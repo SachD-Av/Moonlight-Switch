@@ -63,7 +63,9 @@ void MainTabs::refillTabs(bool keepFocus) {
 
     addTab("tabs/add_host"_i18n, AddHostTab::create);
     addTab("tabs/settings"_i18n, SettingsTab::create);
-    addTab("NetBird", [] { return (brls::View*)new NetbirdSettingsTab(); });
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+    addTab("tabs/vpn"_i18n, [] { return (brls::View*)new NetbirdSettingsTab(); });
+#endif
     addSeparator();
     addTab("tabs/about"_i18n, AboutTab::create);
     sidebar->setContentOffsetY(-40, false);

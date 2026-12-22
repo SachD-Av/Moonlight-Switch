@@ -1,4 +1,14 @@
 {
+    "halfcon": {
+        "title": "Configuration Joy-Con seul",
+        "left": "Joy-Con gauche",
+        "right": "Joy-Con droit",
+        "unmapped": "Non attribué",
+        "reset": "Réinitialiser",
+        "select": "Select",
+        "start": "Start",
+        "guide": "Guide"
+    },
     "about": {
         "about": "Moonlight-Switch est une App de streaming pour Nintendo Switch basée sur Moonlight-Common-C",
         "link_gbatemp": "Page GbaTemp",
@@ -19,8 +29,12 @@
         "connect": "Se connecter",
         "host_ip": "IP de l'hôte",
         "manual": "Manuel",
+        "pair_expires": "Le code PIN expire dans {}",
+        "pair_in_progress": "Un autre appareil est déjà en cours d'appairage avec cet hôte",
         "pair_postfix": " sur la machine hôte",
         "pair_prefix": "Appairage\n\nEntrez ",
+        "pair_timeout": "Délai d'appairage dépassé\nEntrez le PIN sur la machine hôte et réessayez",
+        "pair_wrong_pin": "PIN incorrect\nRéessayez l'appairage",
         "paired_error": "Déjà appairé\nConfiguration mise à jour",
         "search": "Rechercher",
         "search_error": "La recherche n'est pas disponible",
@@ -54,8 +68,16 @@
         "dialog_header": "Erreur",
         "host_not_found": "Machine hôte non trouvée",
         "ip_not_obtained": "Impossible de récupérer l'adresse IP",
+        "no_video": "Le PC n'a envoyé aucune vidéo\nVérifiez que son pare-feu laisse passer le port vidéo, puis réessayez",
         "stream_start": "La diffusion a échoué",
         "unknown_error": "Une erreur inconnue s'est produite"
+    },
+    "forwarder": {
+        "install_failed": "Échec de l'installation du forwarder\n0x{:X}",
+        "installed": "Forwarder installé",
+        "make": "Créer un forwarder",
+        "open_shortcuts": "Ouvrir Raccourcis",
+        "shortcuts_message": "Cette app peut utiliser l'app Raccourcis pour créer des actions de lancement."
     },
     "hints": {
         "back": "Retour",
@@ -65,6 +87,7 @@
         "submit": "Terminé"
     },
     "host": {
+        "cert_changed": "Le certificat de l'hôte a changé\nSupprimez cet hôte et refaites l'appairage",
         "connect": "Se connecter",
         "fetching": "Récupération...",
         "ready": "Prêt",
@@ -99,6 +122,7 @@
         "audio_backend": "Driver audio",
         "av1": "AV1 (Expérimental)",
         "buttons": {
+            "chat": "Chat (C)",
             "home": "Home",
             "screenshot": "Capture d'écran"
         },
@@ -111,6 +135,9 @@
         "debug": "Debug",
         "debugging_view": "Afficher la vue Debug",
         "decoder_threads": "Threads de décodage",
+        "disconnect": "Déconnexion du stream",
+        "disconnect_setup_message": "Appuyez sur les boutons à utiliser pour vous déconnecter du stream :\n\n",
+        "disconnect_time": "Temps d'appui avant déconnexion (sec)",
         "fps": "FPS",
         "guide_key": "Bouton Guide (s'ouvre immédiatement)",
         "guide_key_buttons": "Combinaison de boutons",
@@ -134,17 +161,29 @@
         "mouse_input": "Mode souris",
         "mouse_input_setup_message": "Appuyez sur les boutons à utiliser pour le mode souris :",
         "mouse_speed": "Vitesse de la souris",
+        "mouse_scroll_sensitivity": "Sensibilité du défilement",
         "overlay": "Overlay en jeu",
         "overlay_buttons": "Combinaison de boutons",
         "overlay_setup_message": "Appuyez sur les boutons à utiliser pour ouvrir l'overlay :\n\n",
         "overlay_time": "Temps d'appui avant ouverture (sec)",
         "overlay_zero_time": "0 (immédiatement)",
         "paop": "Jouer l'audio sur la machine hôte",
+        "power": "Alimentation",
+        "power_auto": "Auto",
+        "power_battery_saver": "Économie de batterie",
+        "power_performance": "Performances",
         "quality": "Qualité (Des paramètres plus élevés nécessitent un overclock CPU)",
         "request_hdr": "Demander une vidéo HDR",
         "resolution": "Résolution",
         "resolution_native": "Native",
         "resolution_scale": "Échelle",
+        "image_adjustments": "Ajustements d'image",
+        "dithering": "Tramage",
+        "stream_stats": "Statistiques du stream",
+        "stream_stats_compact": "Compactes",
+        "stream_stats_detailed": "Détaillées",
+        "upscaling": "Mettre à l'échelle les basses résolutions",
+        "rcas_sharpening": "Netteté RCAS",
         "rumble_force": "Force de vibration",
         "single_joycon": "Mode Joycon unique",
         "stream_settings": "Paramètres de diffusion",
@@ -164,7 +203,6 @@
     },
     "streaming": {
         "connection": "Connexion",
-        "debug_info": "Infos de Debug",
         "disconnect": "Déconnecter",
         "esc": "Esc",
         "input": "Modes de saisie",
@@ -173,6 +211,7 @@
         "mouse_input": "Utiliser le mode souris",
         "mouse_speed": "Vitesse de la souris",
         "options": "Options",
+        "oversize_keyframes": "Les images clés de l'hôte sont trop grandes pour le décodeur. Réduisez le débit.",
         "show_logs": "Voir les logs",
         "terminate": "Fermer l'application",
         "volume": "Volume"
@@ -181,7 +220,27 @@
         "about": "À propos",
         "add_host": "Ajouter un hôte",
         "favorites": "Favoris",
-        "settings": "Paramètres"
+        "settings": "Paramètres",
+        "vpn": "VPN"
     },
-    "title": "Moonlight"
+    "title": "Moonlight",
+    "vpn": {
+        "wg_connect": "Connecter avec WireGuard",
+        "wg_config": "Fichier de configuration",
+        "wg_config_missing": "Introuvable : sdmc:/config/moonlight-wireguard/wg0.conf",
+        "wg_hint": "Copiez un fichier client WireGuard standard (.conf) vers sdmc:/config/moonlight-wireguard/wg0.conf, connectez-vous, puis ajoutez votre PC par IP dans « Ajouter un hôte ».",
+        "nb_connect": "Connecter avec NetBird",
+        "nb_server": "URL du serveur",
+        "nb_server_hint": "URL du serveur de gestion",
+        "nb_key": "Clé d'installation",
+        "nb_key_hint": "Votre setup key NetBird",
+        "nb_missing": "Renseignez d'abord le serveur et la clé",
+        "disconnected": "Déconnecté",
+        "connected_wg": "Connecté (WireGuard)",
+        "connected_nb": "Connecté (NetBird)",
+        "connecting": "Connexion au VPN...",
+        "disconnecting": "Déconnexion du VPN...",
+        "failed": "Échec de la connexion",
+        "other_active": "Déconnectez d'abord le VPN actif"
+    }
 }

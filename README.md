@@ -1,36 +1,29 @@
 # Moonlight-Switch
 
-## NetBird VPN fork
+## WireGuard / NetBird VPN fork
 
-This fork adds an **in-app NetBird VPN client** for streaming over a mesh VPN:
+This fork ([jmpangilinan's NetBird fork](https://github.com/jmpangilinan/Moonlight-Switch),
+merged with the current upstream) adds an **in-app VPN client** for the original Nintendo Switch
+(the console has no system VPN):
 
-- **Settings → NetBird** tab to enter your management server URL + setup key
-- **VPN peers auto-discover** in the host search list (Sunshine hosts on the mesh)
-- **Multi-host proxy routing** — switch between peers seamlessly
-- **TCP/UDP proxy** bridging native sockets into the WireGuard tunnel
+- **VPN tab → WireGuard**: connects with a *standard WireGuard client file* (PiVPN, wg-quick...)
+  read from `sdmc:/config/moonlight-wireguard/wg0.conf` (fallback: `sdmc:/switch/Moonlight-Switch/wg0.conf`).
+  `PresharedKey`, `AllowedIPs`, `PersistentKeepalive` and `MTU` are honoured; `DNS` is ignored.
+  Once connected, add the PC **by IP** in *Add host* (its LAN IP if `AllowedIPs` routes your LAN,
+  or its tunnel IP). The host is saved as a separate "(VPN)" entry.
+- **VPN tab → NetBird**: management server URL + setup key (unchanged from the original fork).
+- Same data folder as the official build (`sdmc:/switch/Moonlight-Switch/`): the client
+  certificate (`key/client.pem`, `key/key.pem`) and `settings.json` are reused as-is, so hosts
+  that are already paired stay paired.
+- Limits: IPv4 only, one remote host at a time through the tunnel, default Sunshine ports,
+  Switch 1 only. Never commit a real `wg0.conf`.
 
-**Usage**: Settings → NetBird → enter server URL + setup key → Connect. Once connected,
-VPN peers appear in the host list. Pair and stream as normal.
-
-**Build**:
-```bash
-git clone --recursive https://github.com/jmpangilinan/Moonlight-Switch.git
-cd Moonlight-Switch
-./build.sh
-```
-Prerequisites: [devkitPro](https://devkitpro.org/) with devkitA64 + portlibs (see
-[upstream README](https://github.com/XITRIX/Moonlight-Switch) for details).
-On Windows, run inside devkitPro msys2 bash with `TMP=/tmp TEMP=/tmp TMPDIR=/tmp`.
-
-**VPN library**: [github.com/jmpangilinan/netbird-switch](https://github.com/jmpangilinan/netbird-switch) —
-architecture, API, and lessons learned.
-
-> ⚠️ **Proof of concept, unmaintained.** This fork demonstrates that VPN-on-Switch
-> is possible but is not actively developed. Use at your own risk.
+Build (devkitA64 container): see `.github/workflows/wireguard-nro.yml`. The VPN library lives in
+[SachD-Av/netbird-switch](https://github.com/SachD-Av/netbird-switch) (`wireguard` branch).
 
 ---
 
-Moonlight-Switch is a port of [Moonlight Game Streaming Project](https://github.com/moonlight-stream "Moonlight Game Streaming Project") for Nintendo Switch.
+Moonlight-Switch is a port of [Moonlight Game Streaming Project](https://github.com/moonlight-stream "Moonlight Game Streaming Project") for Nintendo Switch and Nintendo Switch 2.
 
 ## Screenshots
 <details>
@@ -47,7 +40,7 @@ Moonlight-Switch is a port of [Moonlight Game Streaming Project](https://github.
 # Installing
 ### Switch
 1. Download latest Moonlight-Switch [release](https://github.com/XITRIX/Moonlight-Switch/releases).
-2. Put Moonlight.nro to sdcard:/switch/Moonlight-Switch;
+2. Rename the Switch 1 release NRO to Moonlight-Switch.nro and put it in sdcard:/switch/Moonlight-Switch;
 3. Launch hbmenu over *Title Redirection* (for FULL RAM access);
 4. Launch moonlight.
 
@@ -62,6 +55,12 @@ Or download it from [HB App Store](https://apps.fortheusers.org/switch/Moonlight
 > I DO NOT RESPOSIBLE FOR ANY DAMAGE TO YOUR CONSOLE IF SOMETHING WILL GO WRONG!
 >
 > I am using 4IFIR by myself and not find any issue, but everything is possible. So think by you own head and be responsible for what you do with your devices!
+
+### Switch 2
+1. Download latest Moonlight-Switch2 [release](https://github.com/XITRIX/Moonlight-Switch/releases).
+2. Extract Moonlight-Switch2-vX.X.X.zip to the root of your SD card;
+3. Launch hbmenu;
+4. Launch moonlight.
 
 ### iOS, tvOS and macOS
 Accept [invite for TestFlight](https://testflight.apple.com/join/P9EX5vQ5) and download app from there
@@ -109,6 +108,29 @@ If you'd like to create it manually, without help of generator, you'll need to c
 example:
 `--ip=192.168.1.101 --appid=1233211234 --appname=Steam`
 
+## iOS / visionOS forwarder / deep link
+iOS and visionOS builds register the `moonlightswitch://` URL scheme. The supported deep link
+uses the same parameters as the Switch forwarder:
+
+`moonlightswitch://launch?ip=192.168.1.101&appid=1233211234&appname=Steam`
+
+`host` can be used instead of `ip` when launching by host MAC address.
+
+iOS 16+ and visionOS builds also expose Shortcuts actions. `Launch Game` accepts a Moonlight
+`Game` value. Use `Get Favorite Games` to pick from saved favorites, or
+`Create Game` to build a game manually from `Host`, `App ID`, and `App Name`,
+then pass the result to `Launch Game`. Use `Get Game Detail` to extract a
+selected game's `App ID`, `Host`, `App Name`, or `Display Host`, and `Get Game
+Deep Link` to create a `moonlightswitch://` URL from a `Game`. Favorite game rows
+use cached box art when available. `Host` accepts either a paired PC IP address
+or MAC address.
+
+Favorite apps can generate an Apple Shortcut forwarder. The forwarder action opens
+the Shortcuts editor and copies the generated deep link to the clipboard as a
+fallback. Prefer the Moonlight `Launch Game` action on iOS 16+ or visionOS, or
+add an `Open URLs` action and paste the copied `moonlightswitch://` URL on older
+iOS versions. Use Shortcuts' `Add to Home Screen` option to create the icon.
+
 ## Localization
 - English (100%)
 - Russian (100%)
@@ -152,6 +174,32 @@ cmake -B build/switch -DPLATFORM_SWITCH=ON
 make -C build/switch Moonlight.nro -j$(nproc)
 ```
 
+### Switch 2
+
+To build for Switch 2, install [ounce-devkit](https://github.com/ouncebrew/ounce-devkit). Set `DEVKITPRO` to the SDK installation directory, then run:
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+bash scripts/switch2/build.sh
+```
+
+The resulting package is written to `build/switch2/Moonlight-Switch.nro`.
+Add `--run-tests` to include host regression tests; regular builds skip them.
+Builds automatically reuse downloaded sources, compiled dependencies and app objects.
+Add `--clean-build` to rebuild dependencies and the app from scratch; downloaded
+source archives are retained.
+
+### PS Vita
+
+To build for PS Vita, install [VitaSDK](https://vitasdk.org/) and the Vita dependencies described in the [Borealis PS Vita guide](https://github.com/xfangfang/borealis/wiki/PS-Vita). The SDK must include FFmpeg and SDL2 built with `VIDEO_VITA_PVR` support. Set `VITASDK` to the SDK installation directory, then run:
+
+```bash
+export VITASDK=/opt/vitasdk
+scripts/psv-dev.sh build
+```
+
+The resulting package is written to `build/psvita/Moonlight.vpk`. For installing the first VPK, deploying later builds, capturing PrincessLog output, and checking crash dumps, see the [PS Vita development guide](docs/psv-development.md).
+
 ### PC (Windows/Linux/MacOS)
 
 To build for PC, the following components are required:
@@ -167,6 +215,23 @@ make -C build/pc -j$(nproc)
 ```
 
 Also, please note that the `resources` folder must be available in the working directory, otherwise the program will fail to find the shaders.
+
+On Linux, enabling **Use hardware decoding** makes the FFmpeg decoder try
+VA-API, CUDA, and VDPAU in that order. The selected backend decodes into GPU
+surfaces and copies NV12, P010, or YUV420P frames back for the OpenGL renderer.
+If no compatible device or driver is available, Moonlight automatically falls
+back to software decoding.
+
+#### Linux and SteamOS releases
+
+Linux release builds are available for x86_64 and ARM64 as AppImage, portable
+tar, DEB, and RPM packages. SteamOS builds target Valve's Steam Linux Runtime 4.
+The Linux release configuration embeds resources and requires a VA-API-enabled
+FFmpeg with H.264 and HEVC hardware configurations.
+
+See the [Linux and SteamOS build and installation guide](docs/linux-distribution.md)
+for package selection, Steam Deck setup, local build commands, and the GitHub
+Actions matrix.
 
 #### Windows (MSYS2)
 
@@ -277,4 +342,8 @@ Thanks a lot to [Rock88](https://github.com/rock88) and his [Moonlight-NX](https
 
 [Averne](https://github.com/averne) for NVDEC implementation into [FFmpeg](https://github.com/averne/FFmpeg) and useful guidance of how to enable it 
 
+[Azkali](https://gitlab.com/Azkali) and his [Moonlight-NX2](https://gitlab.com/Azkali/moonlight-nx2) for help and assistance with Switch 2 implementation
+
 Also huge thanks to [Cooler3D](https://github.com/Cooler3Ds) for help with Deko3D implementation and solving performance issues
+
+The Switch deko3d upscaling path includes AMD FidelityFX Super Resolution 1.0 EASU and RCAS code translated from the MIT-licensed [GPUOpen FidelityFX-FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR) reference implementation. Copyright (c) Advanced Micro Devices, Inc. All rights reserved.

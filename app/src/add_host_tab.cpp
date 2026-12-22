@@ -6,14 +6,14 @@
 //
 
 #include "add_host_tab.hpp"
+#include "CryptoManager.hpp"
 #include "DiscoverManager.hpp"
 #include "helper.hpp"
+#include "http.h"
 #include "main_tabs_view.hpp"
 #include <cstdio>
 
-extern "C" {
-#include "netbird.h"
-}
+#include "vpn_bridge.h"
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -23,12 +23,39 @@ extern "C" {
 #include <sys/socket.h>
 #endif
 
+#include <algorithm>
+#include <cstring>
+
 #if defined(PLATFORM_IOS) || defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
 extern void darwin_mdns_start(ServerCallback<std::vector<Host>>& callback);
 extern void darwin_mdns_stop();
 #endif
 
 namespace {
+std::string random_pin() {
+    // Drop the top of the range so that every PIN is equally likely
+    const uint32_t limit = UINT32_MAX - UINT32_MAX % 10000;
+    while (true) {
+        Data bytes = CryptoManager::random_bytes(sizeof(uint32_t));
+        if (bytes.size() != sizeof(uint32_t)) {
+            return "";
+        }
+
+        uint32_t value;
+        memcpy(&value, bytes.bytes(), sizeof(value));
+        if (value < limit) {
+            return fmt::format("{:04}", value % 10000);
+        }
+    }
+}
+
+std::string pin_expires_text(brls::Time deadline) {
+    brls::Time left = std::max<brls::Time>(deadline - brls::getCPUTimeUsec(), 0);
+    int seconds = (int)((left + 999999) / 1000000);
+    return brls::getStr("add_host/pair_expires",
+                        fmt::format("{}:{:02}", seconds / 60, seconds % 60));
+}
+
 std::string strip_ipv4_port(const std::string& address) {
     const auto firstColon = address.find(':');
     if (firstColon == std::string::npos) {
@@ -116,6 +143,7 @@ void AddHostTab::addNetbirdPeers() {
     if (!netbird_is_ready()) return;
     
     int count = netbird_get_peer_count();
+    if (count <= 0) return;  // plain WireGuard: no peer list, hosts are added by IP
     // The probe thread and its queued sync lambdas can outlive the tab
     // (user navigates away mid-probe) — `alive` guards every use of `this`.
     brls::async([this, count, alive = this->alive]() {
@@ -240,7 +268,9 @@ void AddHostTab::findHost() {
 
 void AddHostTab::stopSearchHost() {
     searchGeneration++;
-#ifdef PLATFORM_IOS
+#ifdef MULTICAST_DISABLED
+    DiscoverManager::instance().pause();
+#elif defined(PLATFORM_IOS)
 #elif defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
 #else
     GameStreamClient::cancel_find_hosts();
@@ -248,55 +278,52 @@ void AddHostTab::stopSearchHost() {
 }
 
 void AddHostTab::connectHost(const Host& host) {
-    fprintf(stderr, "[ML-NB] connectHost: peer %s remote=%s\n",
-            host.address.c_str(), host.remoteAddress.c_str());
-    
-    // NetBird peer: restart proxy for the selected peer before connecting.
-    // The proxy bridges bsd sockets → lwIP → WireGuard and can only route
-    // to one peer at a time, so we switch the target per-connection.
-    // Accept either the explicit proxy form (address="127.0.0.1") or a
-    // manually-entered VPN IP that matches a known peer.
+    // VPN host: restart the local proxy for the selected target before
+    // connecting. The proxy bridges bsd sockets → lwIP → WireGuard and can
+    // only route to one remote at a time, so we switch it per connection.
+    // Accepted forms: the explicit proxy form (address="127.0.0.1" +
+    // remoteAddress) or a manually entered IP that the active tunnel can
+    // reach (NetBird peer, or inside AllowedIPs for a plain WireGuard conf).
     Host effective_host = host;
     std::string target_peer;
     if (host.address == "127.0.0.1" && !host.remoteAddress.empty()) {
-        target_peer = host.remoteAddress;
+        target_peer = strip_ipv4_port(host.remoteAddress);
     } else if (netbird_is_ready() && (!host.remoteAddress.empty() || !host.address.empty())) {
-        // User typed a VPN IP manually → check if it's a known peer.
         // The input hint suggests "ip:port" format, so strip any :port
-        // before comparing against the bare peer IPs.
+        // before asking the tunnel (the proxy only maps the default ports).
         const std::string& raw = !host.remoteAddress.empty() ? host.remoteAddress : host.address;
         const std::string candidate = strip_ipv4_port(raw);
-        int count = netbird_get_peer_count();
-        for (int i = 0; i < count; i++) {
-            char ip[64], name[128];
-            if (netbird_get_peer(i, ip, sizeof(ip), name, sizeof(name))) {
-                if (candidate == ip) { target_peer = ip; break; }
-            }
-        }
+        if (netbird_route_allowed(candidate.c_str()))
+            target_peer = candidate;
     }
-    if (!target_peer.empty()) {
-        fprintf(stderr, "[ML-NB] switching proxy to %s\n", target_peer.c_str());
-        netbird_proxy_stop();  // stops TCP + UDP
-        netbird_proxy_start(target_peer.c_str(), 47989);
-        netbird_proxy_start_udp(target_peer.c_str());
+    if (!target_peer.empty() && netbird_is_ready()) {
+        if (target_peer != netbird_proxy_target()) {
+            netbird_proxy_stop();  // stops TCP + UDP
+            netbird_proxy_start(target_peer.c_str(), 47989);
+            netbird_proxy_start_udp(target_peer.c_str());
+        }
         effective_host.address = "127.0.0.1";
         effective_host.remoteAddress = target_peer;
     }
-    
+
     pauseSearching();
 
     Dialog* loaderView = createLoadingDialog("add_host/try_connect"_i18n);
     loaderView->open();
 
-    fprintf(stderr, "[ML-NB] calling GameStreamClient::connect()...\n");
     GameStreamClient::instance().connect(
         effective_host, [this, loaderView, effective_host](const GSResult<SERVER_DATA>& result) {
-            fprintf(stderr, "[ML-NB] connect callback: success=%d\n", result.isSuccess());
             loaderView->close([this, result, effective_host] {
                 if (result.isSuccess()) {
                     Host pairedHost = effective_host;
                     pairedHost.hostname = result.value().hostname;
                     pairedHost.mac = result.value().mac;
+                    // A host reached through the VPN is saved as its own
+                    // entry (the LAN entry of the same PC is left untouched):
+                    // make the two tell-apart in the sidebar.
+                    if (is_proxied_host(pairedHost) && netbird_is_static_wg() &&
+                        pairedHost.hostname.find("(VPN)") == std::string::npos)
+                        pairedHost.hostname += " (VPN)";
 
                     if (result.value().paired) {
                         showAlert("add_host/paired_error"_i18n, [pairedHost] {
@@ -307,23 +334,54 @@ void AddHostTab::connectHost(const Host& host) {
                         return;
                     }
 
-                    auto pin = fmt::format("{}{}{}{}", (int)rand() % 10, (int)rand() % 10,
-                            (int)rand() % 10, (int)rand() % 10);
+                    auto pin = random_pin();
+                    if (pin.empty()) {
+                        showError("error/unknown_error"_i18n,
+                                  [] { AddHostTab::startSearching(); });
+                        return;
+                    }
 
+                    auto cancelled = std::make_shared<bool>(false);
+                    auto countdown = std::make_shared<brls::RepeatingTimer>();
                     brls::Dialog* dialog = createLoadingDialog(
                         "add_host/pair_prefix"_i18n + pin +
-                        "add_host/pair_postfix"_i18n);
-                    dialog->setCancelable(false);
+                            "add_host/pair_postfix"_i18n,
+                        [cancelled, countdown] {
+                            *cancelled = true;
+                            countdown->stop();
+                            GameStreamClient::instance().cancel_pair();
+                            AddHostTab::startSearching();
+                        });
+
+                    auto* label = (brls::Label*)dialog->getView("loading_text");
+                    std::string text = label->getFullText();
+                    brls::Time deadline = brls::getCPUTimeUsec() +
+                        (brls::Time)HTTPRequestTimeoutPairing * 1000000;
+                    label->setText(text + "\n" + pin_expires_text(deadline));
+                    countdown->setCallback([label, text, deadline] {
+                        label->setText(text + "\n" + pin_expires_text(deadline));
+                    });
+                    countdown->start(1000);
                     dialog->open();
 
                     ASYNC_RETAIN
                     GameStreamClient::instance().pair(
                         pairedHost, pin,
-                        [ASYNC_TOKEN, pairedHost, dialog](const GSResult<bool>& result) {
+                        [ASYNC_TOKEN, pairedHost, dialog, cancelled,
+                         countdown](const GSResult<bool>& result) {
                             ASYNC_RELEASE
-                            dialog->dismiss([result, pairedHost] {
+                            if (*cancelled) {
+                                return;
+                            }
+                            countdown->stop();
+                            dialog->dismiss([result, pairedHost]() {
                                 if (result.isSuccess()) {
-                                    Settings::instance().add_host(pairedHost);
+                                    Host saved = pairedHost;
+                                    saved.serverCert =
+                                        GameStreamClient::instance()
+                                            .server_data(saved)
+                                            .serverCert;
+                                    Settings::instance().add_host(saved);
                                     MainTabs::getInstanse()->refillTabs();
                                     AddHostTab::startSearching();
                                 } else {

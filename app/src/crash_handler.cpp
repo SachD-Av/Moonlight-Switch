@@ -1,3 +1,4 @@
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
 // Crash handler that writes to SD card, bypassing newlib entirely.
 // Survives crashes in _write_r, corrupted fd tables, and nxlink disconnects.
 //
@@ -182,3 +183,5 @@ extern "C" void diagAbortWithResult(Result res) {
 }
 
 #endif // CRASH_LOG_ENABLE
+
+#endif // __SWITCH__ && !__SWITCH2__

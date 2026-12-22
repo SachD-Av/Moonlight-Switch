@@ -1,10 +1,14 @@
 #include "Settings.hpp"
+#include "BoxArtManager.hpp"
 #include <jansson.h>
 #include <algorithm>
 #include <cstring>
 #include <iomanip>
 #include <climits>
 #include <filesystem>
+#ifdef __SWITCH__
+#include <borealis/platforms/switch/switch_input.hpp>
+#endif
 
 using namespace brls;
 using namespace brls::literals;
@@ -35,6 +39,8 @@ void merge_host(Host& target, const Host& source) {
         target.hostname = source.hostname;
     if (!source.mac.empty())
         target.mac = source.mac;
+    if (!source.serverCert.empty())
+        target.serverCert = source.serverCert;
 }
 
 std::string make_preferred_path(const fs::path& path) {
@@ -45,6 +51,17 @@ std::string make_preferred_path(const fs::path& path) {
 
 std::string settings_file_path(const std::string& working_dir) {
     return make_preferred_path(fs::path(working_dir) / "settings.json");
+}
+
+ButtonOverrideType system_button_type(json_int_t value)
+{
+#ifdef __SWITCH2__
+    constexpr auto last = ButtonOverrideType::CHAT;
+#else
+    constexpr auto last = ButtonOverrideType::HOME;
+#endif
+    return value >= 0 && value <= static_cast<int>(last) ? static_cast<ButtonOverrideType>(value)
+                                                         : ButtonOverrideType::NONE;
 }
 }
 
@@ -95,6 +112,7 @@ void Settings::remove_host(const Host& host) {
     });
     
     if (it != m_hosts.end()) {
+        BoxArtManager::instance().remove_host(*it);
         m_hosts.erase(it);
         save();
     }
@@ -148,16 +166,61 @@ bool Settings::has_any_favorite() {
     });
 }
 
+void Settings::set_mouse_speed_multiplier(int mouse_speed_multiplier)
+{
+    m_mouse_speed_multiplier = std::clamp(mouse_speed_multiplier, 0, 100);
+#ifdef __SWITCH2__
+    auto* input = static_cast<brls::SwitchInputManager*>(Application::getPlatform()->getInputManager());
+    input->setJoyConMouseCursorSpeed(m_mouse_speed_multiplier / 100.0f * 1.5f + 0.5f);
+#endif
+}
+
+void Settings::set_mouse_scroll_multiplier(int percent)
+{
+    m_mouse_scroll_multiplier = std::clamp(percent, 10, 200);
+#ifdef __SWITCH2__
+    auto* input = static_cast<brls::SwitchInputManager*>(Application::getPlatform()->getInputManager());
+    input->setMouseScrollSensitivity(get_mouse_scroll_multiplier());
+#endif
+}
+
 void Settings::load() {
     loadBaseLayouts();
 
     json_t* root = json_load_file(settings_file_path(m_working_dir).c_str(), 0, nullptr);
-    
-    if (root && json_typeof(root) == JSON_OBJECT) {
-        if (json_t* hosts = json_object_get(root, "hosts")) {
+
+    if (root && json_typeof(root) == JSON_OBJECT)
+    {
+#ifdef __SWITCH__
+        if (json_t* half = json_object_get(root, "halfcon_mapping"))
+        {
+            if (json_integer_value(json_object_get(half, "version")) == 1)
+            {
+                const char* names[] = { "left", "right" };
+                for (int side = 0; side < 2; ++side)
+                {
+                    json_t* bindings = json_object_get(half, names[side]);
+                    for (size_t key = 0; key < m_halfcon_mappings[side].size(); ++key)
+                    {
+                        json_t* value = json_array_get(bindings, key);
+                        if (json_is_integer(value))
+                        {
+                            const auto action = json_integer_value(value);
+                            if (action >= -1 && action < brls::BUTTON_NAV_UP)
+                                m_halfcon_mappings[side][key] = static_cast<int>(action);
+                        }
+                    }
+                }
+            }
+        }
+#endif
+        if (json_t* hosts = json_object_get(root, "hosts"))
+        {
             size_t size = json_array_size(hosts);
-            for (size_t i = 0; i < size; i++) {
-                if (json_t* json = json_array_get(hosts, i)) {
+            for (size_t i = 0; i < size; i++)
+            {
+                if (json_t* json = json_array_get(hosts, i))
+                {
                     if (json_typeof(json) == JSON_OBJECT) {
                         Host host;
                         
@@ -186,6 +249,12 @@ void Settings::load() {
                         if (json_t* mac = json_object_get(json, "mac")) {
                             if (json_typeof(mac) == JSON_STRING) {
                                 host.mac = json_string_value(mac);
+                            }
+                        }
+
+                        if (json_t* serverCert = json_object_get(json, "server_cert")) {
+                            if (json_typeof(serverCert) == JSON_STRING) {
+                                host.serverCert = json_string_value(serverCert);
                             }
                         }
 
@@ -219,7 +288,7 @@ void Settings::load() {
                 }
             }
         }
-        
+
         if (json_t* settings = json_object_get(root, "settings")) {
             if (json_t* resolution = json_object_get(settings, "resolution")) {
                 if (json_typeof(resolution) == JSON_INTEGER) {
@@ -265,6 +334,36 @@ void Settings::load() {
                 m_enable_hdr = json_typeof(enable_hdr) == JSON_TRUE;
             }
 
+            if (json_t* enable_upscaling = json_object_get(settings, "enable_upscaling")) {
+                set_upscaling(json_typeof(enable_upscaling) == JSON_TRUE);
+            }
+
+            if (json_t* upscaling_mode = json_object_get(settings, "upscaling_mode")) {
+                if (json_typeof(upscaling_mode) == JSON_INTEGER) {
+                    set_upscaling_mode((UpscalingMode)json_integer_value(upscaling_mode));
+                }
+            }
+
+            if (json_t* enable_dithering = json_object_get(settings, "enable_dithering")) {
+                m_enable_dithering = json_typeof(enable_dithering) == JSON_TRUE;
+            }
+
+            if (json_t* dithering_strength = json_object_get(settings, "dithering_strength")) {
+                if (json_typeof(dithering_strength) == JSON_INTEGER) {
+                    m_dithering_strength = std::clamp((int)json_integer_value(dithering_strength), 1, 10);
+                }
+            }
+
+            if (json_t* enable_rcas = json_object_get(settings, "enable_rcas")) {
+                m_enable_rcas = json_typeof(enable_rcas) == JSON_TRUE;
+            }
+
+            if (json_t* rcas_strength = json_object_get(settings, "rcas_strength")) {
+                if (json_typeof(rcas_strength) == JSON_INTEGER) {
+                    m_rcas_strength = std::clamp((int)json_integer_value(rcas_strength), 0, 100);
+                }
+            }
+
             if (json_t* click_by_tap = json_object_get(settings, "click_by_tap")) {
                 m_click_by_tap = json_typeof(click_by_tap) == JSON_TRUE;
             }
@@ -300,6 +399,22 @@ void Settings::load() {
                 m_write_log = json_typeof(write_log) == JSON_TRUE;
             }
             
+            if (json_t* stream_stats = json_object_get(settings, "stream_stats")) {
+                if (json_typeof(stream_stats) == JSON_INTEGER) {
+                    auto mode = json_integer_value(stream_stats);
+                    if (mode >= (int)StreamStatsMode::OFF && mode <= (int)StreamStatsMode::DETAILED)
+                        m_stream_stats_mode = (StreamStatsMode)mode;
+                }
+            }
+
+            if (json_t* power_profile = json_object_get(settings, "power_profile")) {
+                if (json_typeof(power_profile) == JSON_INTEGER) {
+                    auto profile = json_integer_value(power_profile);
+                    if (profile >= (int)PowerProfile::AUTO && profile <= (int)PowerProfile::PERFORMANCE)
+                        m_power_profile = (PowerProfile)profile;
+                }
+            }
+
             if (json_t* swap_ui_keys = json_object_get(settings, "swap_ui_keys")) {
                 m_swap_ui_keys = json_typeof(swap_ui_keys) == JSON_TRUE;
             }
@@ -341,10 +456,22 @@ void Settings::load() {
                     m_mouse_input_options.holdTime = (int)json_integer_value(mouse_input_hold_time);
                 }
             }
+
+            if (json_t* disconnect_hold_time = json_object_get(settings, "disconnect_hold_time")) {
+                if (json_typeof(disconnect_hold_time) == JSON_INTEGER) {
+                    m_disconnect_options.holdTime = (int)json_integer_value(disconnect_hold_time);
+                }
+            }
             
             if (json_t* mouse_speed_multiplier = json_object_get(settings, "mouse_speed_multiplier")) {
                 if (json_typeof(mouse_speed_multiplier) == JSON_INTEGER) {
                     m_mouse_speed_multiplier = (int)json_integer_value(mouse_speed_multiplier);
+                }
+            }
+
+            if (json_t* mouse_scroll_multiplier = json_object_get(settings, "mouse_scroll_multiplier")) {
+                if (json_typeof(mouse_scroll_multiplier) == JSON_INTEGER) {
+                    set_mouse_scroll_multiplier(static_cast<int>(json_integer_value(mouse_scroll_multiplier)));
                 }
             }
 
@@ -386,13 +513,13 @@ void Settings::load() {
 
             if (json_t* overlay_system_button = json_object_get(settings, "overlay_system_button")) {
                 if (json_typeof(overlay_system_button) == JSON_INTEGER) {
-                    m_overlay_system_button = (ButtonOverrideType) json_integer_value(overlay_system_button);
+                    m_overlay_system_button = system_button_type(json_integer_value(overlay_system_button));
                 }
             }
 
             if (json_t* guide_system_button = json_object_get(settings, "guide_system_button")) {
                 if (json_typeof(guide_system_button) == JSON_INTEGER) {
-                    m_guide_system_button = (ButtonOverrideType) json_integer_value(guide_system_button);
+                    m_guide_system_button = system_button_type(json_integer_value(guide_system_button));
                 }
             }
 
@@ -419,6 +546,20 @@ void Settings::load() {
                         if (json_typeof(j_button) == JSON_INTEGER) {
                             button = (brls::ControllerButton)json_integer_value(j_button);
                             m_mouse_input_options.buttons.push_back(button);
+                        }
+                    }
+                }
+            }
+
+            if (json_t* buttons = json_object_get(settings, "disconnect_buttons")) {
+                m_disconnect_options.buttons.clear();
+                size_t size = json_array_size(buttons);
+                for (size_t i = 0; i < size; i++) {
+                    if (json_t* j_button = json_array_get(buttons, i)) {
+                        brls::ControllerButton button;
+                        if (json_typeof(j_button) == JSON_INTEGER) {
+                            button = (brls::ControllerButton)json_integer_value(j_button);
+                            m_disconnect_options.buttons.push_back(button);
                         }
                     }
                 }
@@ -479,22 +620,69 @@ void Settings::load() {
 
         json_decref(root);
     }
+    set_mouse_speed_multiplier(m_mouse_speed_multiplier);
+    set_mouse_scroll_multiplier(m_mouse_scroll_multiplier);
+#ifdef __SWITCH__
+    set_halfcon_mapping(brls::HalfJoyConSide::LEFT, m_halfcon_mappings[0]);
+    set_halfcon_mapping(brls::HalfJoyConSide::RIGHT, m_halfcon_mappings[1]);
+#endif
 }
 
-void Settings::save() {
+#ifdef __SWITCH__
+const brls::HalfJoyConMapping& Settings::get_halfcon_mapping(brls::HalfJoyConSide side) const
+{
+    return m_halfcon_mappings[side == brls::HalfJoyConSide::LEFT ? 0 : 1];
+}
+
+void Settings::set_halfcon_mapping(brls::HalfJoyConSide side, const brls::HalfJoyConMapping& mapping)
+{
+    if (side == brls::HalfJoyConSide::NONE)
+        return;
+    auto& target = m_halfcon_mappings[side == brls::HalfJoyConSide::LEFT ? 0 : 1];
+    for (size_t i = 0; i < target.size(); ++i)
+        target[i] = brls::validHalfJoyConAction(mapping[i]) ? mapping[i] : brls::HALF_JOYCON_UNMAPPED;
+    static_cast<brls::SwitchInputManager*>(Application::getPlatform()->getInputManager())
+        ->setHalfJoyConMapping(side, target);
+}
+#endif
+
+void Settings::save()
+{
     json_t* root = json_object();
-    
-    if (root) {
-        if (json_t* hosts = json_array()) {
-            for (const auto& host: m_hosts) {
-                if (json_t* json = json_object()) {
+
+    if (root)
+    {
+#ifdef __SWITCH__
+        json_t* half = json_object();
+        json_object_set_new(half, "version", json_integer(1));
+        const char* names[] = { "left", "right" };
+        for (size_t side = 0; side < m_halfcon_mappings.size(); ++side)
+        {
+            json_t* bindings = json_array();
+            for (int action : m_halfcon_mappings[side])
+                json_array_append_new(bindings, json_integer(action));
+            json_object_set_new(half, names[side], bindings);
+        }
+        json_object_set_new(root, "halfcon_mapping", half);
+#endif
+        if (json_t* hosts = json_array())
+        {
+            for (const auto& host : m_hosts)
+            {
+                if (json_t* json = json_object())
+                {
                     json_object_set_new(json, "address", json_string(host.address.c_str()));
                     json_object_set_new(json, "remote_address", json_string(host.remoteAddress.c_str()));
                     json_object_set_new(json, "hostname", json_string(host.hostname.c_str()));
                     json_object_set_new(json, "mac", json_string(host.mac.c_str()));
-                    if (json_t* apps = json_array()) {
-                        for (auto app: host.favorites) {
-                            if (json_t* jsonApp = json_object()) {
+                    if (!host.serverCert.empty())
+                        json_object_set_new(json, "server_cert", json_string(host.serverCert.c_str()));
+                    if (json_t* apps = json_array())
+                    {
+                        for (auto app : host.favorites)
+                        {
+                            if (json_t* jsonApp = json_object())
+                            {
                                 json_object_set_new(jsonApp, "name", json_string(app.name.c_str()));
                                 json_object_set_new(jsonApp, "id", json_integer(app.app_id));
                                 json_array_append_new(apps, jsonApp);
@@ -507,7 +695,7 @@ void Settings::save() {
             }
             json_object_set_new(root, "hosts", hosts);
         }
-        
+
         if (json_t* settings = json_object()) {
             json_object_set_new(settings, "resolution", json_integer(m_resolution));
             json_object_set_new(settings, "native_resolution_scale", json_integer(m_native_resolution_scale));
@@ -518,11 +706,19 @@ void Settings::save() {
             json_object_set_new(settings, "decoder_threads", json_integer(m_decoder_threads));
             json_object_set_new(settings, "frames_queue_size", json_integer(m_frames_queue_size));
             json_object_set_new(settings, "enable_hdr", m_enable_hdr ? json_true() : json_false());
+            json_object_set_new(settings, "enable_upscaling", upscaling() ? json_true() : json_false());
+            json_object_set_new(settings, "upscaling_mode", json_integer(upscaling_mode()));
+            json_object_set_new(settings, "enable_dithering", m_enable_dithering ? json_true() : json_false());
+            json_object_set_new(settings, "dithering_strength", json_integer(m_dithering_strength));
+            json_object_set_new(settings, "enable_rcas", m_enable_rcas ? json_true() : json_false());
+            json_object_set_new(settings, "rcas_strength", json_integer(m_rcas_strength));
             json_object_set_new(settings, "click_by_tap", m_click_by_tap ? json_true() : json_false());
             json_object_set_new(settings, "use_hw_decoding", m_use_hw_decoding ? json_true() : json_false());
             json_object_set_new(settings, "sops", m_sops ? json_true() : json_false());
             json_object_set_new(settings, "play_audio", m_play_audio ? json_true() : json_false());
             json_object_set_new(settings, "write_log", m_write_log ? json_true() : json_false());
+            json_object_set_new(settings, "stream_stats", json_integer((int)m_stream_stats_mode));
+            json_object_set_new(settings, "power_profile", json_integer((int)m_power_profile));
             json_object_set_new(settings, "swap_ui_keys", m_swap_ui_keys ? json_true() : json_false());
             json_object_set_new(settings, "swap_joycon_stick_to_dpad", m_swap_joycon_stick_to_dpad ? json_true() : json_false());
             json_object_set_new(settings, "touchscreen_mouse_mode", m_touchscreen_mouse_mode ? json_true() : json_false());
@@ -532,7 +728,9 @@ void Settings::save() {
             json_object_set_new(settings, "stream_volume", json_integer(m_volume));
             json_object_set_new(settings, "overlay_hold_time", json_integer(m_overlay_options.holdTime));
             json_object_set_new(settings, "mouse_input_hold_time", json_integer(m_mouse_input_options.holdTime));
+            json_object_set_new(settings, "disconnect_hold_time", json_integer(m_disconnect_options.holdTime));
             json_object_set_new(settings, "mouse_speed_multiplier", json_integer(m_mouse_speed_multiplier));
+            json_object_set_new(settings, "mouse_scroll_multiplier", json_integer(m_mouse_scroll_multiplier));
             json_object_set_new(settings, "deadzone_stick_left", json_integer(int(m_deadzone_stick_left * 100.f)));
             json_object_set_new(settings, "deadzone_stick_right", json_integer(int(m_deadzone_stick_right * 100.f)));
             json_object_set_new(settings, "rumble_force", json_integer(m_rumble_force));
@@ -554,6 +752,13 @@ void Settings::save() {
                     json_array_append_new(mouseInputButtons, json_integer(button));
                 }
                 json_object_set_new(settings, "mouse_input_buttons", mouseInputButtons);
+            }
+
+            if (json_t* disconnectButtons = json_array()) {
+                for (auto button: m_disconnect_options.buttons) {
+                    json_array_append_new(disconnectButtons, json_integer(button));
+                }
+                json_object_set_new(settings, "disconnect_buttons", disconnectButtons);
             }
             
             if (json_t* guideKeyButtons = json_array()) { 
@@ -585,8 +790,10 @@ void Settings::save() {
         }
 
         // NetBird VPN settings (server/key, enabled not persisted)
-        json_object_set_new(root, "netbird_server", json_string(m_netbird_server.c_str()));
-        json_object_set_new(root, "netbird_key", json_string(m_netbird_key.c_str()));
+        if (!m_netbird_server.empty())
+            json_object_set_new(root, "netbird_server", json_string(m_netbird_server.c_str()));
+        if (!m_netbird_key.empty())
+            json_object_set_new(root, "netbird_key", json_string(m_netbird_key.c_str()));
 
         json_dump_file(root, settings_file_path(m_working_dir).c_str(), JSON_INDENT(4));
         json_decref(root);

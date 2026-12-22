@@ -77,30 +77,30 @@ static int load_serverinfo(PSERVER_DATA server, bool https) {
     // HTTPS request fails. We can't just use HTTP for everything because it
     // doesn't accurately tell us if we're paired.
 
-    // NetBird proxy: when connecting to 127.0.0.1, force HTTP on port 47989
-    bool use_https = https;
-    unsigned short use_port = https ? server->httpsPort : server->httpPort;
-    const char *use_proto = https ? "https" : "http";
-    if (strcmp(server->serverInfo.address, "127.0.0.1") == 0) {
-        use_https = false;
-        use_port = server->httpPort;
-        use_proto = "http";
-    }
-
     snprintf(url, sizeof(url), "%s://%s:%d/serverinfo?uniqueid=%s",
-             use_proto, server->serverInfo.address, use_port, unique_id.c_str());
+             https ? "https" : "http", server->serverInfo.address,
+             https ? server->httpsPort : server->httpPort, unique_id.c_str());
 
     Data data;
 
-    // NetBird proxy: use longest timeout (WG tunnel adds 100-300ms per round trip,
-    // TLS handshake needs 10+ round trips through relay)
-    HTTPRequestTimeout timeout = (strcmp(server->serverInfo.address, "127.0.0.1") == 0)
-        ? HTTPRequestTimeoutLong : HTTPRequestTimeoutLow;
+    // VPN proxy (host reached through 127.0.0.1): the request crosses the
+    // WireGuard tunnel, so the 1 s LAN timeout is too tight. HTTPS is still
+    // tried first like for any host: it is the only way to learn the real
+    // pairing status (HTTP always answers PairStatus=0).
+    const HTTPRequestTimeout timeout =
+        (strcmp(server->serverInfo.address, "127.0.0.1") == 0)
+            ? HTTPRequestTimeoutMedium
+            : HTTPRequestTimeoutLow;
 
-    if (http_request(url, &data, timeout) != GS_OK) {
+    ret = http_request(url, &data, timeout, nullptr,
+                       server->pinnedKey);
+    if (ret == GS_CERT_MISMATCH) {
+        goto cleanup;
+    } else if (ret != GS_OK) {
         ret = GS_IO_ERROR;
         goto cleanup;
     }
+    ret = GS_INVALID;
 
     if (xml_status(data) == GS_ERROR) {
         ret = GS_ERROR;
@@ -188,7 +188,7 @@ static int load_server_status(PSERVER_DATA server) {
     // make another request over HTTP if the HTTPS request fails. We can't just use HTTP
     // for everything because it doesn't accurately tell us if we're paired.
     ret = GS_INVALID;
-    for (i = 0; i < 2 && ret != GS_OK; i++) {
+    for (i = 0; i < 2 && ret != GS_OK && ret != GS_CERT_MISMATCH; i++) {
         ret = load_serverinfo(server, i == 0);
     }
 
@@ -259,7 +259,7 @@ static int gs_pair_cleanup(int ret, PSERVER_DATA server, std::string* result) {
     return ret;
 }
 
-int gs_pair(PSERVER_DATA server, char* pin) {
+int gs_pair(PSERVER_DATA server, char* pin, const std::atomic_bool* cancelled) {
     int ret = GS_OK;
     Data data;
     std::string result;
@@ -281,7 +281,11 @@ int gs_pair(PSERVER_DATA server, char* pin) {
                        server->serverMajorVersion);
     brls::Logger::info("Client: Start pairing stage #1");
 
-    Data salt = Data::random_bytes(16);
+    Data salt = CryptoManager::random_bytes(16);
+    if (salt.size() != 16) {
+        gs_set_error("Failed to generate random data");
+        return GS_FAILED;
+    }
     Data salted_pin = salt.append(Data(pin, strlen(pin)));
 //    brls::Logger::info("Client: PIN: {}, salt {}", pin, salt.hex().bytes());
 
@@ -294,7 +298,7 @@ int gs_pair(PSERVER_DATA server, char* pin) {
              unique_id.c_str(), salt.hex().bytes(),
              CryptoManager::cert_data().hex().bytes());
 
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) != GS_OK) {
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutPairing, cancelled)) != GS_OK) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
@@ -306,9 +310,22 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
+    // GFE sends an empty certificate while another client is pairing
+    if (result.empty()) {
+        gs_set_error("Another device is already pairing with the host");
+        ret = GS_PAIR_IN_PROGRESS;
+        return gs_pair_cleanup(ret, server, &result);
+    }
+
     brls::Logger::info("Client: Start pairing stage #2");
 
     Data plainCert = Data((char*)result.c_str(), result.size());
+    Data serverCert = plainCert.hex_to_bytes();
+    std::string pinnedKey = CryptoManager::public_key_pin(serverCert);
+    if (pinnedKey.empty()) {
+        gs_set_error("The host sent an invalid certificate");
+        return gs_pair_cleanup(GS_FAILED, server, &result);
+    }
     Data aesKey;
 
     // Gen 7 servers use SHA256 to get the key
@@ -321,7 +338,11 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         hashLength = 20;
     }
 
-    Data randomChallenge = Data::random_bytes(16);
+    Data randomChallenge = CryptoManager::random_bytes(16);
+    if (randomChallenge.size() != 16) {
+        gs_set_error("Failed to generate random data");
+        return gs_pair_cleanup(GS_FAILED, server, &result);
+    }
     Data encryptedChallenge =
         CryptoManager::aes_encrypt(randomChallenge, aesKey);
 
@@ -334,7 +355,7 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         unique_id.c_str(),
         encryptedChallenge.hex().bytes());
 
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) != GS_OK) {
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong, cancelled)) != GS_OK) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
@@ -356,7 +377,11 @@ int gs_pair(PSERVER_DATA server, char* pin) {
     Data serverResponse = decServerChallengeResp.subdata(0, hashLength);
     Data serverChallenge = decServerChallengeResp.subdata(hashLength, 16);
 
-    Data clientSecret = Data::random_bytes(16);
+    Data clientSecret = CryptoManager::random_bytes(16);
+    if (clientSecret.size() != 16) {
+        gs_set_error("Failed to generate random data");
+        return gs_pair_cleanup(GS_FAILED, server, &result);
+    }
     Data challengeRespHashInput =
         serverChallenge
             .append(CryptoManager::signature(CryptoManager::cert_data()))
@@ -383,7 +408,7 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         unique_id.c_str(),
         challengeRespEncrypted.hex().bytes());
 
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) != GS_OK) {
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong, cancelled)) != GS_OK) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
@@ -424,6 +449,14 @@ int gs_pair(PSERVER_DATA server, char* pin) {
             CryptoManager::SHA1_hash_data(serverChallengeRespHashInput);
     }
 
+    if (serverChallengeRespHash.size() != serverResponse.size() ||
+        memcmp(serverChallengeRespHash.bytes(), serverResponse.bytes(),
+               serverResponse.size()) != 0) {
+        gs_set_error("Incorrect PIN");
+        ret = GS_PAIR_WRONG_PIN;
+        return gs_pair_cleanup(ret, server, &result);
+    }
+
     Data clientPairingSecret = clientSecret.append(
         CryptoManager::sign_data(clientSecret, CryptoManager::key_data()));
 
@@ -435,7 +468,7 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         server->httpPort,
         unique_id.c_str(),
         clientPairingSecret.hex().bytes());
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) != GS_OK) {
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong, cancelled)) != GS_OK) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
@@ -449,8 +482,9 @@ int gs_pair(PSERVER_DATA server, char* pin) {
         url, sizeof(url),
         "http://%s:%u/"
         "pair?uniqueid=%s&devicename=roth&updateState=1&phrase=pairchallenge",
-        server->serverInfo.address, server->httpPort, unique_id.c_str());
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) != GS_OK) {
+        server->serverInfo.address, server->httpsPort, unique_id.c_str());
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong, cancelled,
+                            pinnedKey)) != GS_OK) {
         return gs_pair_cleanup(ret, server, &result);
     }
 
@@ -459,6 +493,8 @@ int gs_pair(PSERVER_DATA server, char* pin) {
     }
 
     server->paired = true;
+    server->serverCert = std::string((char*)serverCert.bytes(), serverCert.size());
+    server->pinnedKey = pinnedKey;
 
     return gs_pair_cleanup(ret, server, &result);
 }
@@ -471,7 +507,8 @@ int gs_applist(PSERVER_DATA server, PAPP_LIST* list) {
     snprintf(url, sizeof(url), "https://%s:%u/applist?uniqueid=%s",
              server->serverInfo.address, server->httpsPort, unique_id.c_str());
 
-    if (http_request(url, &data, HTTPRequestTimeoutMedium) != GS_OK)
+    if (http_request(url, &data, HTTPRequestTimeoutMedium, nullptr,
+                     server->pinnedKey) != GS_OK)
         ret = GS_IO_ERROR;
     else if (xml_status(data) == GS_ERROR)
         ret = GS_ERROR;
@@ -490,7 +527,8 @@ int gs_app_boxart(PSERVER_DATA server, int app_id, Data* out) {
         "https://%s:%u/appasset?uniqueid=%s&appid=%d&AssetType=2&AssetIdx=0",
         server->serverInfo.address, server->httpsPort, unique_id.c_str(), app_id);
 
-    if (http_request(url, &data, HTTPRequestTimeoutMedium) != GS_OK) {
+    if (http_request(url, &data, HTTPRequestTimeoutMedium, nullptr,
+                     server->pinnedKey) != GS_OK) {
         ret = GS_IO_ERROR;
     } else {
         *out = data;
@@ -508,7 +546,11 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
         return GS_NOT_SUPPORTED_4K;
     }
 
-    Data rand = Data::random_bytes(16);
+    Data rand = CryptoManager::random_bytes(16);
+    if (rand.size() != 16) {
+        gs_set_error("Failed to generate random data");
+        return GS_FAILED;
+    }
     memcpy(config->remoteInputAesKey, rand.bytes(), 16);
 
     char url[4096];
@@ -541,7 +583,8 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
                  rand.hex().bytes(), rikeyid, LiGetLaunchUrlQueryParameters());
     }
 
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong)) == GS_OK) {
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutLong, nullptr,
+                            server->pinnedKey)) == GS_OK) {
         server->currentGame = appId;
     } else {
         goto exit;
@@ -563,7 +606,11 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
         // NetBird proxy: rewrite rtspenc://peer_ip:48010 → rtspenc://127.0.0.1:48010
         std::string rtsp_url = result;
         const char *prefix = "rtspenc://";
-        if (rtsp_url.find(prefix) == 0) {
+        const bool proxied =
+            strcmp(server->serverInfo.address, "127.0.0.1") == 0;
+        if (!proxied) {
+            // Regular host: keep the URL announced by the server.
+        } else if (rtsp_url.find(prefix) == 0) {
             size_t port_pos = rtsp_url.find(':', strlen(prefix));
             if (port_pos != std::string::npos) {
                 std::string port = rtsp_url.substr(port_pos + 1);
@@ -598,7 +645,8 @@ int gs_quit_app(PSERVER_DATA server) {
 
     snprintf(url, sizeof(url), "https://%s:%u/cancel?uniqueid=%s",
              server->serverInfo.address, server->httpsPort, unique_id.c_str());
-    if ((ret = http_request(url, &data, HTTPRequestTimeoutMedium)) != GS_OK)
+    if ((ret = http_request(url, &data, HTTPRequestTimeoutMedium, nullptr,
+                            server->pinnedKey)) != GS_OK)
         goto exit;
 
     if ((ret = xml_status(data) != GS_OK)) {
@@ -616,7 +664,8 @@ exit:
     return ret;
 }
 
-int gs_init(PSERVER_DATA server, const std::string address) {
+int gs_init(PSERVER_DATA server, const std::string address,
+            const std::string& serverCert) {
     std::stringstream addressStream(address);
     std::string segment;
     std::vector<std::string> seglist;
@@ -648,6 +697,16 @@ int gs_init(PSERVER_DATA server, const std::string address) {
     server->serverInfo.address = server->address.c_str();
     server->httpPort = httpPort;
     server->httpsPort = 0; /* Populated by load_server_status() */
+    server->serverCert = serverCert;
+    server->pinnedKey.clear();
+    if (!serverCert.empty()) {
+        server->pinnedKey = CryptoManager::public_key_pin(
+            Data((char*)serverCert.c_str(), serverCert.size()));
+        if (server->pinnedKey.empty()) {
+            gs_set_error("The host's certificate changed, pair it again");
+            return GS_CERT_MISMATCH;
+        }
+    }
 
     int result = load_server_status(server);
     server->serverInfo.serverInfoAppVersion =

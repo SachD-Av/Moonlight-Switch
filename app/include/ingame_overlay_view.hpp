@@ -8,6 +8,7 @@
 #pragma once
 
 #include "streaming_view.hpp"
+#include "views/boolean_slider_cell.hpp"
 #include <borealis.hpp>
 
 // MARK: - Ingame Overlay View
@@ -64,6 +65,14 @@ class OptionsTab : public brls::Box {
     BRLS_BIND(brls::BooleanCell, swapStickToDpad, "swap_stick_to_dpad");
     BRLS_BIND(brls::Header, mouseHeader, "mouse_speed_header");
     BRLS_BIND(brls::Slider, mouseSlider, "mouse_speed_slider");
-    BRLS_BIND(brls::BooleanCell, debugButton, "debug");
+    BRLS_BIND(brls::Header, mouseScrollHeader, "mouse_scroll_header");
+    BRLS_BIND(brls::Slider, mouseScrollSlider, "mouse_scroll_slider");
+    BRLS_BIND(brls::Header, imageAdjustmentsHeader, "image_adjustments_header");
+    BRLS_BIND(BooleanSliderCell, ditheringButton, "dithering");
+    BRLS_BIND(BooleanSliderCell, rcasButton, "rcas");
+    BRLS_BIND(brls::SelectorCell, debugButton, "debug");
+    BRLS_BIND(brls::SelectorCell, powerProfileButton, "power_profile");
+    BRLS_BIND(brls::BooleanCell, upscalingButton, "upscaling");
+    BRLS_BIND(brls::SelectorCell, upscalingModeButton, "upscaling_mode");
     BRLS_BIND(brls::BooleanCell, onscreenLogButton, "onscreen_log");
 };

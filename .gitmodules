@@ -1,14 +1,15 @@
 [submodule "extern/borealis"]
 	path = extern/borealis
-	url = https://github.com/jmpangilinan/borealis.git
-	branch = master
+	url = https://github.com/SachD-Av/borealis.git
+	branch = wireguard
 [submodule "extern/moonlight-common-c"]
 	path = extern/moonlight-common-c
-	url = https://github.com/jmpangilinan/moonlight-common-c.git
-	branch = master
+	url = https://github.com/SachD-Av/moonlight-common-c.git
+	branch = wireguard
 [submodule "extern/netbird-switch"]
 	path = extern/netbird-switch
-	url = https://github.com/jmpangilinan/netbird-switch.git
+	url = https://github.com/SachD-Av/netbird-switch.git
+	branch = wireguard
 [submodule "extern/CImg"]
 	path = extern/CImg
 	url = https://github.com/XITRIX/CImg.git

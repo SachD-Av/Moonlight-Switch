@@ -37,6 +37,7 @@ if (NOT ANDROID_NDK_HOME OR NOT EXISTS "${ANDROID_NDK_HOME}/build/cmake/android.
 endif ()
 
 set(PROJECT_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
+set(VCPKG_OVERLAY_TRIPLETS "${PROJECT_PATH}/extern/cmake/vcpkg-triplets" CACHE STRING "vcpkg overlay triplets")
 set(CMAKE_TOOLCHAIN_FILE ${PROJECT_PATH}/extern/vcpkg/scripts/buildsystems/vcpkg.cmake CACHE PATH "vcpkg toolchain file" FORCE)
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE ${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake CACHE PATH "android toolchain file")
 if (NOT DEFINED VCPKG_TARGET_TRIPLET AND DEFINED ANDROID_ABI)
@@ -78,9 +79,14 @@ if (DEFINED ANDROID_ABI)
 endif ()
 
 set(SDL_OPENGLES ON CACHE BOOL "Include OpenGL ES support" FORCE)
+set(SDL_SHARED ON CACHE BOOL "Build a shared SDL3 library" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "Build a static SDL3 library" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build the SDL3 test library" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "Build the SDL3 tests" FORCE)
+set(USE_SDL2 OFF CACHE BOOL "Use SDL2" FORCE)
+set(USE_SDL3 ON CACHE BOOL "Use SDL3" FORCE)
 
-
-# SDL sources are in a subfolder named "SDL"
+# SDL3 sources are in a subfolder named "SDL"
 add_subdirectory(SDL)
 
 # Compilation of companion libraries

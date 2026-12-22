@@ -7,9 +7,14 @@
 #include <string>
 #include <utility>
 #include <vector>
+#ifdef __SWITCH__
+#include <borealis/platforms/switch/half_joycon_mapping.hpp>
+#endif
 
 enum VideoCodec : int { H264, H265, AV1 };
 std::string getVideoCodecName(VideoCodec codec);
+
+enum UpscalingMode : int { UPSCALING_OFF, UPSCALING_METALFX, UPSCALING_FSR1 };
 
 enum AudioBackend : int {
     SDL,
@@ -20,7 +25,11 @@ enum AudioBackend : int {
 
 enum KeyboardType : int { COMPACT, FULLSIZED };
 
-enum class ButtonOverrideType : int { NONE, SCREENSHOT, HOME };
+enum class ButtonOverrideType : int { NONE, SCREENSHOT, HOME, CHAT };
+
+enum class StreamStatsMode : int { OFF, COMPACT, DETAILED };
+
+enum class PowerProfile : int { AUTO, BATTERY_SAVER, PERFORMANCE };
 
 struct KeyMappingLayout {
     std::string title;
@@ -43,6 +52,7 @@ struct Host {
     std::string remoteAddress;
     std::string hostname;
     std::string mac;
+    std::string serverCert;
     std::vector<App> favorites;
 
     [[nodiscard]] std::vector<std::string> connection_addresses() const {
@@ -159,6 +169,92 @@ class Settings : public Singleton<Settings> {
     }
     void set_request_hdr(bool request_hdr) { m_enable_hdr = request_hdr; }
 
+    [[nodiscard]] bool upscaling() const {
+#ifdef SUPPORT_UPSCALING
+        return m_upscaling_mode != UPSCALING_OFF;
+#else
+        return false;
+#endif
+    }
+    void set_upscaling(bool upscaling) {
+#if defined(PLATFORM_APPLE) && !defined(PLATFORM_TVOS)
+        m_upscaling_mode = upscaling ? UPSCALING_METALFX : UPSCALING_OFF;
+#else
+        m_upscaling_mode = upscaling ? UPSCALING_FSR1 : UPSCALING_OFF;
+#endif
+    }
+    [[nodiscard]] UpscalingMode upscaling_mode() const {
+#ifdef SUPPORT_UPSCALING
+#if defined(PLATFORM_TVOS)
+        return m_upscaling_mode == UPSCALING_OFF ? UPSCALING_OFF : UPSCALING_FSR1;
+#else
+        return m_upscaling_mode;
+#endif
+#else
+        return UPSCALING_OFF;
+#endif
+    }
+    void set_upscaling_mode(UpscalingMode mode) {
+#if defined(PLATFORM_APPLE) && !defined(PLATFORM_TVOS)
+        if (mode == UPSCALING_METALFX || mode == UPSCALING_FSR1)
+            m_upscaling_mode = mode;
+        else
+            m_upscaling_mode = UPSCALING_OFF;
+#else
+        m_upscaling_mode = mode == UPSCALING_OFF ? UPSCALING_OFF : UPSCALING_FSR1;
+#endif
+    }
+
+        [[nodiscard]] bool dithering() const {
+        #ifdef SUPPORT_UPSCALING
+            return m_enable_dithering;
+        #else
+            return false;
+        #endif
+        }
+        void set_dithering(bool dithering) { m_enable_dithering = dithering; }
+
+        [[nodiscard]] float dithering_strength() const {
+        #ifdef SUPPORT_UPSCALING
+            return static_cast<float>(m_dithering_strength);
+        #else
+            return 3.0f;
+        #endif
+        }
+        void set_dithering_strength(float strength) {
+            if (strength < 1.0f)
+                strength = 1.0f;
+            else if (strength > 10.0f)
+                strength = 10.0f;
+
+            m_dithering_strength = static_cast<int>(strength + 0.5f);
+        }
+
+        [[nodiscard]] bool rcas() const {
+        #ifdef SUPPORT_UPSCALING
+            return m_enable_rcas;
+        #else
+            return false;
+        #endif
+        }
+        void set_rcas(bool rcas) { m_enable_rcas = rcas; }
+
+        [[nodiscard]] float rcas_strength() const {
+        #ifdef SUPPORT_UPSCALING
+            return static_cast<float>(m_rcas_strength) / 100.0f;
+        #else
+            return 0.2f;
+        #endif
+        }
+        void set_rcas_strength(float strength) {
+            if (strength < 0.0f)
+                strength = 0.0f;
+            else if (strength > 1.0f)
+                strength = 1.0f;
+
+            m_rcas_strength = static_cast<int>(strength * 100.0f);
+        }
+
     [[nodiscard]] bool click_by_tap() const { return m_click_by_tap; }
     void set_click_by_tap(bool click_by_tap) { m_click_by_tap = click_by_tap; }
 
@@ -176,6 +272,12 @@ class Settings : public Singleton<Settings> {
 
     void set_write_log(bool write_log) { m_write_log = write_log; }
     [[nodiscard]] bool write_log() const { return m_write_log; }
+
+    void set_stream_stats_mode(StreamStatsMode mode) { m_stream_stats_mode = mode; }
+    [[nodiscard]] StreamStatsMode stream_stats_mode() const { return m_stream_stats_mode; }
+
+    void set_power_profile(PowerProfile profile) { m_power_profile = profile; }
+    [[nodiscard]] PowerProfile power_profile() const { return m_power_profile; }
 
     void set_swap_ui_keys(bool swap_ui_keys) { m_swap_ui_keys = swap_ui_keys; }
     [[nodiscard]] bool swap_ui_keys() const { return m_swap_ui_keys; }
@@ -201,6 +303,9 @@ class Settings : public Singleton<Settings> {
     void set_mouse_input_options(KeyComboOptions options) { m_mouse_input_options = std::move(options); }
     [[nodiscard]] KeyComboOptions mouse_input_options() const { return m_mouse_input_options; }
 
+    void set_disconnect_options(KeyComboOptions options) { m_disconnect_options = std::move(options); }
+    [[nodiscard]] KeyComboOptions disconnect_options() const { return m_disconnect_options; }
+
     void set_volume_amplification(bool allow) { m_volume_amplification = allow; }
     [[nodiscard]] bool get_volume_amplification() const { return m_volume_amplification; }
 
@@ -208,7 +313,13 @@ class Settings : public Singleton<Settings> {
     [[nodiscard]] int get_volume() const { return m_volume; }
 
     void set_use_hw_decoding(bool hw_decoding) { m_use_hw_decoding = hw_decoding; }
-    [[nodiscard]] bool use_hw_decoding() const { return true; } //m_use_hw_decoding; }
+    [[nodiscard]] bool use_hw_decoding() const {
+#if defined(__SWITCH2__) || (defined(__linux__) && defined(PLATFORM_DESKTOP))
+        return m_use_hw_decoding;
+#else
+        return true;
+#endif
+    }
 
     void set_keyboard_type(KeyboardType type) { m_keyboard_type = type; }
     [[nodiscard]] KeyboardType get_keyboard_type() const { return m_keyboard_type; }
@@ -236,8 +347,11 @@ class Settings : public Singleton<Settings> {
     void set_rumble_force(float rumble_force) { m_rumble_force = int(rumble_force * 100); }
     [[nodiscard]] float get_rumble_force() const { return float(m_rumble_force) / 100.f; }
 
-    void set_mouse_speed_multiplier(int mouse_speed_multiplier) { m_mouse_speed_multiplier = mouse_speed_multiplier; }
+    void set_mouse_speed_multiplier(int mouse_speed_multiplier);
     [[nodiscard]] int get_mouse_speed_multiplier() const { return m_mouse_speed_multiplier; }
+
+    void set_mouse_scroll_multiplier(int percent);
+    [[nodiscard]] float get_mouse_scroll_multiplier() const { return m_mouse_scroll_multiplier / 100.0f; }
 
     void set_deadzone_stick_left(float deadzone) { m_deadzone_stick_left = deadzone; }
     [[nodiscard]] float get_deadzone_stick_left() const { return m_deadzone_stick_left; }
@@ -247,6 +361,10 @@ class Settings : public Singleton<Settings> {
 
     int get_current_mapping_layout();
     void set_current_mapping_layout(int layout) { m_current_mapping_layout = layout; }
+#ifdef __SWITCH__
+    const brls::HalfJoyConMapping& get_halfcon_mapping(brls::HalfJoyConSide side) const;
+    void set_halfcon_mapping(brls::HalfJoyConSide side, const brls::HalfJoyConMapping& mapping);
+#endif
 
     std::vector<KeyMappingLayout>* get_mapping_laouts() { return &m_mapping_laouts; }
 
@@ -265,7 +383,11 @@ class Settings : public Singleton<Settings> {
     int m_resolution = 720;
     int m_native_resolution_scale = 100;
     int m_fps = 60;
+#if defined(__PSV__) || defined(__SWITCH2__)
+    VideoCodec m_video_codec = H264;
+#else
     VideoCodec m_video_codec = H265;
+#endif
 #ifdef __SWITCH__
     AudioBackend m_audio_backend = AUDREN;
 #else
@@ -273,12 +395,19 @@ class Settings : public Singleton<Settings> {
 #endif
     int m_bitrate = 10000;
     bool m_enable_hdr = false;
+    UpscalingMode m_upscaling_mode = UPSCALING_OFF;
+    bool m_enable_dithering = false;
+    int m_dithering_strength = 3;
+    bool m_enable_rcas = true;
+    int m_rcas_strength = 20;
     bool m_click_by_tap = false;
     int m_decoder_threads = 4;
     int m_frames_queue_size = 3;
     bool m_sops = false;
     bool m_play_audio = false;
     bool m_write_log = false;
+    StreamStatsMode m_stream_stats_mode = StreamStatsMode::OFF;
+    PowerProfile m_power_profile = PowerProfile::AUTO;
     bool m_swap_ui_keys = false;
     bool m_swap_joycon_stick_to_dpad = false;
     bool m_touchscreen_mouse_mode = false;
@@ -293,19 +422,28 @@ class Settings : public Singleton<Settings> {
     int m_keyboard_fingers = 3;
     int m_keyboard_locale = 0;
     bool m_volume_amplification = false;
-    int m_mouse_speed_multiplier = 34;
-    int m_current_mapping_layout = 0;
+    int m_mouse_speed_multiplier               = 34;
+    int m_mouse_scroll_multiplier              = 100;
+    int m_current_mapping_layout               = 0;
+#ifdef __SWITCH__
+    std::array<brls::HalfJoyConMapping, 2> m_halfcon_mappings
+        = { brls::defaultHalfJoyConMapping(brls::HalfJoyConSide::LEFT),
+              brls::defaultHalfJoyConMapping(brls::HalfJoyConSide::RIGHT) };
+#endif
     std::vector<KeyMappingLayout> m_mapping_laouts;
-    KeyComboOptions m_guide_key_options{
+    KeyComboOptions m_guide_key_options {
+        .holdTime = 0,
+        .buttons  = { },
+    };
+    KeyComboOptions m_overlay_options {
+        .holdTime = 0,
+        .buttons  = { brls::ControllerButton::BUTTON_BACK, brls::ControllerButton::BUTTON_START },
+    };
+    KeyComboOptions m_mouse_input_options{
         .holdTime = 0,
         .buttons = {},
     };
-    KeyComboOptions m_overlay_options{
-        .holdTime = 0,
-        .buttons = {brls::ControllerButton::BUTTON_BACK,
-                    brls::ControllerButton::BUTTON_START},
-    };
-    KeyComboOptions m_mouse_input_options{
+    KeyComboOptions m_disconnect_options{
         .holdTime = 0,
         .buttons = {},
     };

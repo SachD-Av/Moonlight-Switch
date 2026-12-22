@@ -12,9 +12,7 @@
 #include "main_tabs_view.hpp"
 #include <cstdio>
 
-extern "C" {
-#include "netbird.h"
-}
+#include "vpn_bridge.h"
 
 using namespace brls::literals;
 
@@ -28,8 +26,6 @@ void ensureNetbirdProxy(const Host& host) {
     if (!netbird_is_ready()) return;
     if (host.remoteAddress == netbird_proxy_target()) return;  // already routed
 
-    fprintf(stderr, "[ML-NB] HostTab: switching proxy to %s (was '%s')\n",
-            host.remoteAddress.c_str(), netbird_proxy_target());
     netbird_proxy_stop();  // stops TCP + UDP
     netbird_proxy_start(host.remoteAddress.c_str(), 47989);
     netbird_proxy_start_udp(host.remoteAddress.c_str());
@@ -123,6 +119,9 @@ HostTab::HostTab(const Host& host) : host(host) {
                     });
             }
             break;
+        case CERT_CHANGED:
+            showError("host/cert_changed"_i18n);
+            break;
         case FETCHING:
             break;
         }
@@ -164,6 +163,11 @@ void HostTab::reloadHost() {
                                         : connectedAddress);
                 connect->setText("host/connect"_i18n);
                 state = AVAILABLE;
+            } else if (result.code() == GS_CERT_MISMATCH) {
+                header->setTitle("host/status"_i18n + ": " +
+                                 "host/unable"_i18n);
+                connect->setText("host/connect"_i18n);
+                state = CERT_CHANGED;
             } else {
                 header->setTitle("host/status"_i18n + ": " +
                                  "host/unable"_i18n);
