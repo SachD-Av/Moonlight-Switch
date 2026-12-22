@@ -32,8 +32,8 @@ jobs:
 
       - name: Toolchain versions
         run: |
-          aarch64-none-elf-gcc --version | head -1
-          dkp-pacman -Q | grep -E 'switch-(mbedtls|curl|ffmpeg|libnx|enet)|^libnx|devkitA64' || true
+          "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" --version | head -1 || true
+          dkp-pacman -Q | grep -E 'switch-(mbedtls|curl|ffmpeg|enet)|^libnx|devkitA64' || true
 
       - name: Remove useless fonts
         run: rm -rf ./resources/font
