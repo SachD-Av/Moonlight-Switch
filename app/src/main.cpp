@@ -39,7 +39,7 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #include "main_activity.hpp"
 #include "main_tabs_view.hpp"
 #include "settings_tab.hpp"
-#include "settings_netbird_tab.hpp"
+#include "settings_vpn_tab.hpp"
 #include "views/boolean_slider_cell.hpp"
 #include "vpn_bridge.h"
 
@@ -191,7 +191,6 @@ int main(int argc, char* argv[]) {
     brls::Application::registerXMLView("HostTab", HostTab::create);
     brls::Application::registerXMLView("AddHostTab", AddHostTab::create);
     brls::Application::registerXMLView("SettingsTab", SettingsTab::create);
-    brls::Application::registerXMLView("NetbirdSettingsTab", NetbirdSettingsTab::create);
 
     // Add custom values to the theme
     brls::Theme::getLightTheme().addColor("captioned_image/caption",
@@ -218,7 +217,7 @@ int main(int argc, char* argv[]) {
     bool vitaHealthReported = false;
 #endif
     while (brls::Application::mainLoop()) {
-        netbird_poll(); // Keep lwIP + VPN alive (no-op without VPN support)
+        wgs_poll(); // Keep lwIP + VPN alive (no-op without VPN support)
 #ifdef __SWITCH2__
         static bool switch2Ready = false;
         if (!switch2Ready)

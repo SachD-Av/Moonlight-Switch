@@ -603,7 +603,7 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
 
     if (xml_search(data, "sessionUrl0", &result) == GS_OK) {
         const std::string::size_type size = result.size();
-        // NetBird proxy: rewrite rtspenc://peer_ip:48010 → rtspenc://127.0.0.1:48010
+        // VPN proxy: rewrite rtspenc://peer_ip:48010 → rtspenc://127.0.0.1:48010
         std::string rtsp_url = result;
         const char *prefix = "rtspenc://";
         const bool proxied =

@@ -11,7 +11,7 @@
 #include "add_host_tab.hpp"
 #include "host_tab.hpp"
 #include "settings_tab.hpp"
-#include "settings_netbird_tab.hpp"
+#include "settings_vpn_tab.hpp"
 
 MainTabs::MainTabs() {
     favoriteTab = new FavoriteTab();
@@ -64,7 +64,7 @@ void MainTabs::refillTabs(bool keepFocus) {
     addTab("tabs/add_host"_i18n, AddHostTab::create);
     addTab("tabs/settings"_i18n, SettingsTab::create);
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
-    addTab("tabs/vpn"_i18n, [] { return (brls::View*)new NetbirdSettingsTab(); });
+    addTab("tabs/vpn"_i18n, [] { return (brls::View*)new VpnSettingsTab(); });
 #endif
     addSeparator();
     addTab("tabs/about"_i18n, AboutTab::create);

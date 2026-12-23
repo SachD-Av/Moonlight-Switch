@@ -236,7 +236,7 @@ elseif (PLATFORM_SWITCH)
     set(PLATFORM_LIBS
         # base lib
         nx m
-        mbedtls mbedx509 mbedcrypto  # NetBird VPN
+        mbedtls mbedx509 mbedcrypto
     )
     list(APPEND MAIN_SRC
             ${BOREALIS_LIBRARY}/lib/platforms/switch/switch_wrapper.c
@@ -405,12 +405,17 @@ elseif (PLATFORM_SWITCH)
     if (USE_DEKO3D)
         gen_dksh("${PROJECT_RESOURCES}/shaders")
     endif ()
-    set(MOONLIGHT_NRO_NAME "${PROJECT_NAME}")
+    # Switch 1 build of this fork: "moonlight-wg" (Moonlight + in-app WireGuard).
+    # Only the displayed name and the .nro file name change; the data folder
+    # stays sdmc:/switch/Moonlight-Switch so existing pairings keep working.
+    set(MOONLIGHT_NRO_NAME "moonlight-wg")
+    set(MOONLIGHT_NACP_TITLE "moonlight-wg")
     if (PLATFORM_SWITCH2)
         set(MOONLIGHT_NRO_NAME "Moonlight-Switch")
+        set(MOONLIGHT_NACP_TITLE "${PROJECT_NAME}")
     endif ()
     add_custom_target(${MOONLIGHT_NRO_NAME}.nro DEPENDS ${PROJECT_NAME}
-        COMMAND ${NX_NACPTOOL_EXE} --create "${PROJECT_NAME}" "${PROJECT_AUTHOR}" "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_ALTER}" ${PROJECT_NAME}.nacp --titleid=${PROJECT_TITLEID}
+        COMMAND ${NX_NACPTOOL_EXE} --create "${MOONLIGHT_NACP_TITLE}" "${PROJECT_AUTHOR}" "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_ALTER}" ${PROJECT_NAME}.nacp --titleid=${PROJECT_TITLEID}
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}/resources
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${PROJECT_RESOURCES} ${CMAKE_BINARY_DIR}/resources
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}/resources/font
@@ -527,7 +532,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
 if(PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2)
     target_include_directories(${PROJECT_NAME} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/lib/switch/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/extern/netbird-switch/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/extern/wg-switch/include
     )
 endif ()
 
@@ -684,10 +689,10 @@ endif ()
 if(PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/lib/switch/libcurl.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/extern/netbird-switch/libnetbird.a
+        ${CMAKE_CURRENT_SOURCE_DIR}/extern/wg-switch/libwgswitch.a
     )
     target_link_options(${PROJECT_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/extern/netbird-switch/handle_full.o
+        ${CMAKE_CURRENT_SOURCE_DIR}/extern/wg-switch/handle_full.o
     )
 elseif (MOONLIGHT_APPLE_MOBILE_USE_MULTI_SDK)
     target_link_libraries(${PROJECT_NAME} PRIVATE curl)

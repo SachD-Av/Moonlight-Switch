@@ -351,7 +351,7 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
     // VPN proxy (127.0.0.1 → WireGuard, MTU 1420): 1392-byte video payloads
     // would be fragmented inside the tunnel on every packet. Use the size
     // Moonlight picks for remote streams.
-    if (m_address == "127.0.0.1" && netbird_is_ready())
+    if (m_address == "127.0.0.1" && wgs_is_ready())
         m_config.packetSize = 1024;
     m_config.streamingRemotely = STREAM_CFG_AUTO;
     m_config.bitrate = Settings::instance().bitrate();

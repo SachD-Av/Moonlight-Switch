@@ -6,10 +6,10 @@
 	path = extern/moonlight-common-c
 	url = https://github.com/SachD-Av/moonlight-common-c.git
 	branch = wireguard
-[submodule "extern/netbird-switch"]
-	path = extern/netbird-switch
-	url = https://github.com/SachD-Av/netbird-switch.git
-	branch = wireguard
+[submodule "extern/wg-switch"]
+	path = extern/wg-switch
+	url = https://github.com/SachD-Av/wg-switch.git
+	branch = master
 [submodule "extern/CImg"]
 	path = extern/CImg
 	url = https://github.com/XITRIX/CImg.git

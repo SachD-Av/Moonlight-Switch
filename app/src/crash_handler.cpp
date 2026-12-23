@@ -10,7 +10,7 @@
 
 #if CRASH_LOG_ENABLE
 
-extern "C" int netbird_canary_dump(char *buf, size_t buf_size);
+extern "C" int wgs_canary_dump(char *buf, size_t buf_size);
 
 static uintptr_t s_nro_base = 0;
 static uintptr_t s_main_addr = 0;
@@ -140,7 +140,7 @@ extern "C" void __libnx_exception_handler(ThreadExceptionDump *ctx) {
 
     // Check VPN canaries
     char canary_buf[64] = {0};
-    int clen = netbird_canary_dump(canary_buf, sizeof(canary_buf));
+    int clen = wgs_canary_dump(canary_buf, sizeof(canary_buf));
     if (clen > 0) {
         for (int i = 0; i < clen; i++) *p++ = canary_buf[i];
         *p++ = '\n'; *p = 0;

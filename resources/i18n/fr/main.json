@@ -229,18 +229,10 @@
         "wg_config": "Fichier de configuration",
         "wg_config_missing": "Introuvable : sdmc:/config/moonlight-wireguard/wg0.conf",
         "wg_hint": "Copiez un fichier client WireGuard standard (.conf) vers sdmc:/config/moonlight-wireguard/wg0.conf, connectez-vous, puis ajoutez votre PC par IP dans « Ajouter un hôte ».",
-        "nb_connect": "Connecter avec NetBird",
-        "nb_server": "URL du serveur",
-        "nb_server_hint": "URL du serveur de gestion",
-        "nb_key": "Clé d'installation",
-        "nb_key_hint": "Votre setup key NetBird",
-        "nb_missing": "Renseignez d'abord le serveur et la clé",
         "disconnected": "Déconnecté",
-        "connected_wg": "Connecté (WireGuard)",
-        "connected_nb": "Connecté (NetBird)",
         "connecting": "Connexion au VPN...",
         "disconnecting": "Déconnexion du VPN...",
         "failed": "Échec de la connexion",
-        "other_active": "Déconnectez d'abord le VPN actif"
+        "connected": "Connecté"
     }
 }

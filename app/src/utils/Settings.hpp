@@ -327,14 +327,6 @@ class Settings : public Singleton<Settings> {
     void set_overlay_system_button(ButtonOverrideType type) { m_overlay_system_button = type; }
     [[nodiscard]] ButtonOverrideType get_overlay_system_button() const { return m_overlay_system_button; }
 
-    // ─── NetBird VPN settings ───
-    [[nodiscard]] bool netbird_enabled() const { return m_netbird_enabled; }
-    void set_netbird_enabled(bool v) { m_netbird_enabled = v; }
-    [[nodiscard]] std::string netbird_server() const { return m_netbird_server; }
-    void set_netbird_server(const std::string& v) { m_netbird_server = v; }
-    [[nodiscard]] std::string netbird_key() const { return m_netbird_key; }
-    void set_netbird_key(const std::string& v) { m_netbird_key = v; }
-
     void set_guide_system_button(ButtonOverrideType type) { m_guide_system_button = type; }
     [[nodiscard]] ButtonOverrideType get_guide_system_button() const { return m_guide_system_button; }
 
@@ -450,11 +442,6 @@ class Settings : public Singleton<Settings> {
 
     float m_deadzone_stick_left = 0;
     float m_deadzone_stick_right = 0;
-
-    // NetBird
-    bool m_netbird_enabled = false;
-    std::string m_netbird_server;
-    std::string m_netbird_key;
 
     void loadBaseLayouts();
 };

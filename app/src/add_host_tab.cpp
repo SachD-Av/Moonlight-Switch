@@ -121,71 +121,15 @@ AddHostTab::AddHostTab() {
         loader->setVisibility(brls::Visibility::GONE);
     }
 
-    // NetBird: show VPN peers in search results (not persistent host list)
-    addNetbirdPeers();
-
     registerAction("add_host/search_refresh"_i18n, ControllerButton::BUTTON_X,
                    [this](View* view) {
 #ifdef MULTICAST_DISABLED
                        DiscoverManager::instance().reset();
 #endif
                        findHost();
-                       addNetbirdPeers();
                        return true;
                    });
     setActionAvailable(BUTTON_X, GameStreamClient::can_find_host());
-}
-
-void AddHostTab::addNetbirdPeers() {
-    // Auto-discovers NetBird VPN peers in the search results only.
-    // Probes each peer on port 47989 (Sunshine HTTP) and only shows
-    // ones that respond. Runs async to avoid blocking the UI.
-    if (!netbird_is_ready()) return;
-    
-    int count = netbird_get_peer_count();
-    if (count <= 0) return;  // plain WireGuard: no peer list, hosts are added by IP
-    // The probe thread and its queued sync lambdas can outlive the tab
-    // (user navigates away mid-probe) — `alive` guards every use of `this`.
-    brls::async([this, count, alive = this->alive]() {
-        for (int i = 0; i < count; i++) {
-            if (!alive->load()) return;
-
-            char ip[64], name[128];
-            if (!netbird_get_peer(i, ip, sizeof(ip), name, sizeof(name))) continue;
-
-            // Quick probe — 300ms timeout. Sunshine responds quickly
-            // because WG sessions are already established via passive handshake.
-            if (!netbird_peer_reachable(ip, 47989, 300)) continue;
-
-            // Found — add to search results on main thread
-            brls::sync([this, alive, ip_str = std::string(ip), name_str = std::string(name)]() {
-                if (!alive->load()) return;
-                if (searchBoxIpExists(ip_str)) return;
-                
-                char mac[32];
-                unsigned h = 0;
-                for (const char* p = ip_str.c_str(); *p; p++) h = h * 31 + (unsigned char)*p;
-                snprintf(mac, sizeof(mac), "00:00:%02X:%02X:%02X:%02X",
-                    (h>>24)&0xFF, (h>>16)&0xFF, (h>>8)&0xFF, h&0xFF);
-                Host hst;
-                hst.address = "127.0.0.1";
-                hst.remoteAddress = ip_str;
-                hst.hostname = std::string("NetBird: ") + name_str;
-                hst.mac = mac;
-                
-                auto hostButton = new brls::DetailCell();
-                hostButton->setText(hst.hostname);
-                hostButton->setDetailText(ip_str);
-                hostButton->setDetailTextColor(
-                    brls::Application::getTheme()["brls/text_disabled"]);
-                hostButton->registerClickAction([this, hst](View* view) {
-                    connectHost(hst);
-                    return true;
-                });
-                searchBox->addView(hostButton);
-            });
-        }
-    });
 }
 
 void AddHostTab::fillSearchBox(const GSResult<std::vector<Host>>& hostsRes) {
@@ -283,24 +227,24 @@ void AddHostTab::connectHost(const Host& host) {
     // only route to one remote at a time, so we switch it per connection.
     // Accepted forms: the explicit proxy form (address="127.0.0.1" +
     // remoteAddress) or a manually entered IP that the active tunnel can
-    // reach (NetBird peer, or inside AllowedIPs for a plain WireGuard conf).
+    // reach (inside AllowedIPs of the WireGuard configuration).
     Host effective_host = host;
     std::string target_peer;
     if (host.address == "127.0.0.1" && !host.remoteAddress.empty()) {
         target_peer = strip_ipv4_port(host.remoteAddress);
-    } else if (netbird_is_ready() && (!host.remoteAddress.empty() || !host.address.empty())) {
+    } else if (wgs_is_ready() && (!host.remoteAddress.empty() || !host.address.empty())) {
         // The input hint suggests "ip:port" format, so strip any :port
         // before asking the tunnel (the proxy only maps the default ports).
         const std::string& raw = !host.remoteAddress.empty() ? host.remoteAddress : host.address;
         const std::string candidate = strip_ipv4_port(raw);
-        if (netbird_route_allowed(candidate.c_str()))
+        if (wgs_route_allowed(candidate.c_str()))
             target_peer = candidate;
     }
-    if (!target_peer.empty() && netbird_is_ready()) {
-        if (target_peer != netbird_proxy_target()) {
-            netbird_proxy_stop();  // stops TCP + UDP
-            netbird_proxy_start(target_peer.c_str(), 47989);
-            netbird_proxy_start_udp(target_peer.c_str());
+    if (!target_peer.empty() && wgs_is_ready()) {
+        if (target_peer != wgs_proxy_target()) {
+            wgs_proxy_stop();  // stops TCP + UDP
+            wgs_proxy_start(target_peer.c_str(), 47989);
+            wgs_proxy_start_udp(target_peer.c_str());
         }
         effective_host.address = "127.0.0.1";
         effective_host.remoteAddress = target_peer;
@@ -321,7 +265,7 @@ void AddHostTab::connectHost(const Host& host) {
                     // A host reached through the VPN is saved as its own
                     // entry (the LAN entry of the same PC is left untouched):
                     // make the two tell-apart in the sidebar.
-                    if (is_proxied_host(pairedHost) && netbird_is_static_wg() &&
+                    if (is_proxied_host(pairedHost) &&
                         pairedHost.hostname.find("(VPN)") == std::string::npos)
                         pairedHost.hostname += " (VPN)";
 
@@ -412,7 +356,6 @@ void AddHostTab::startSearching() {
 }
 
 AddHostTab::~AddHostTab() {
-    alive->store(false);
     stopSearchHost();
 #ifdef MULTICAST_DISABLED
     DiscoverManager::instance().pause();

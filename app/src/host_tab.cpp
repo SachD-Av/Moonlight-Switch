@@ -17,18 +17,18 @@
 using namespace brls::literals;
 
 namespace {
-// Saved NetBird hosts have address="127.0.0.1" + remoteAddress=peer VPN IP.
+// Saved VPN hosts have address="127.0.0.1" + remoteAddress=IP behind the tunnel.
 // The proxy routes 127.0.0.1 to one peer at a time, so before any serverinfo
 // probe we must point it at this host's peer — otherwise a fresh app start
 // (proxy not running) or a proxy left on another peer shows "Status: Unable".
-void ensureNetbirdProxy(const Host& host) {
+void ensureVpnProxy(const Host& host) {
     if (host.address != "127.0.0.1" || host.remoteAddress.empty()) return;
-    if (!netbird_is_ready()) return;
-    if (host.remoteAddress == netbird_proxy_target()) return;  // already routed
+    if (!wgs_is_ready()) return;
+    if (host.remoteAddress == wgs_proxy_target()) return;  // already routed
 
-    netbird_proxy_stop();  // stops TCP + UDP
-    netbird_proxy_start(host.remoteAddress.c_str(), 47989);
-    netbird_proxy_start_udp(host.remoteAddress.c_str());
+    wgs_proxy_stop();  // stops TCP + UDP
+    wgs_proxy_start(host.remoteAddress.c_str(), 47989);
+    wgs_proxy_start_udp(host.remoteAddress.c_str());
 }
 
 std::string host_subtitle(const Host& host) {
@@ -67,9 +67,9 @@ HostTab::HostTab(const Host& host) : host(host) {
     connect->registerClickAction([this](View* view) {
         switch (state) {
         case AVAILABLE: {
-            // Hovering another NetBird host's tab re-points the proxy, so
+            // Hovering another VPN host's tab re-points the proxy, so
             // re-ensure ours before opening the app list (no-op if current).
-            ensureNetbirdProxy(this->host);
+            ensureVpnProxy(this->host);
             this->present(new AppListView(this->host));
             break;
         }
@@ -147,7 +147,7 @@ void HostTab::reloadHost() {
     header->setSubtitle(host_subtitle(host));
     connect->setText("host/wait"_i18n);
 
-    ensureNetbirdProxy(host);
+    ensureVpnProxy(host);
 
     ASYNC_RETAIN
     GameStreamClient::instance().connect(

@@ -1,10 +1,10 @@
 name: WireGuard NRO (Switch 1)
 
-# Builds the Switch 1 homebrew (.nro) with the in-app VPN (plain WireGuard +
-# NetBird). Fork-specific: the upstream workflows are left untouched.
+# Builds moonlight-wg.nro: the Switch 1 homebrew with the in-app WireGuard
+# tunnel. Fork-specific: the upstream workflows are left untouched.
 on:
   push:
-    branches: [ wireguard, master ]
+    branches: [ wireguard, wg-switch, master ]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: moonshine_netbird.nro
+    name: moonlight-wg.nro
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
@@ -41,12 +41,12 @@ jobs:
       - name: Remove enet
         run: dkp-pacman --noconfirm -R switch-enet
 
-      - name: Build VPN library (wg-nx + libnetbird.a + handle_full.o)
+      - name: Build VPN library (wg-nx + libwgswitch.a + handle_full.o)
         run: |
           set -euo pipefail
-          make -C extern/netbird-switch/library/wg-nx -j4
-          make -C extern/netbird-switch -j4 libnetbird.a handle_full.o
-          ls -l extern/netbird-switch/libnetbird.a extern/netbird-switch/handle_full.o
+          make -C extern/wg-switch/library/wg-nx -j4
+          make -C extern/wg-switch -j4 libwgswitch.a handle_full.o
+          ls -l extern/wg-switch/libwgswitch.a extern/wg-switch/handle_full.o
 
       - name: Run cmake
         continue-on-error: true
@@ -56,19 +56,18 @@ jobs:
         run: cmake -B build/switch -DCMAKE_BUILD_TYPE=Release -DPLATFORM_SWITCH=ON -DUSE_DEKO3D=ON
 
       - name: Run build
-        run: make -C build/switch Moonlight.nro -j8
+        run: make -C build/switch moonlight-wg.nro -j8
 
-      - name: Rename artifact
+      - name: Checksum
         run: |
-          cp build/switch/Moonlight.nro build/switch/moonshine_netbird.nro
-          sha256sum build/switch/moonshine_netbird.nro
-          ls -l build/switch/moonshine_netbird.nro
+          sha256sum build/switch/moonlight-wg.nro
+          ls -l build/switch/moonlight-wg.nro
 
-      - name: Upload moonshine_netbird.nro
+      - name: Upload moonlight-wg.nro
         uses: actions/upload-artifact@v4
         with:
-          name: moonshine_netbird
-          path: build/switch/moonshine_netbird.nro
+          name: moonlight-wg
+          path: build/switch/moonlight-wg.nro
           if-no-files-found: error
 
       - name: Upload Debug.elf

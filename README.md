@@ -1,27 +1,27 @@
 # Moonlight-Switch
 
-## WireGuard / NetBird VPN fork
+## moonlight-wg — Moonlight-Switch with an in-app WireGuard tunnel
 
-This fork ([jmpangilinan's NetBird fork](https://github.com/jmpangilinan/Moonlight-Switch),
-merged with the current upstream) adds an **in-app VPN client** for the original Nintendo Switch
-(the console has no system VPN):
+This fork builds **`moonlight-wg.nro`** for the original Nintendo Switch: Moonlight plus a
+WireGuard client that lives inside the application (the console has no system VPN).
 
-- **VPN tab → WireGuard**: connects with a *standard WireGuard client file* (PiVPN, wg-quick...)
-  read from `sdmc:/config/moonlight-wireguard/wg0.conf` (fallback: `sdmc:/switch/Moonlight-Switch/wg0.conf`).
+- **VPN tab**: connects with a *standard WireGuard client file* (PiVPN, wg-quick...) read from
+  `sdmc:/config/moonlight-wireguard/wg0.conf` (fallback: `sdmc:/switch/Moonlight-Switch/wg0.conf`).
   `PresharedKey`, `AllowedIPs`, `PersistentKeepalive` and `MTU` are honoured; `DNS` is ignored.
-  Once connected, add the PC **by IP** in *Add host* (its LAN IP if `AllowedIPs` routes your LAN,
+- Once connected, add the PC **by IP** in *Add host* (its LAN IP if `AllowedIPs` routes your LAN,
   or its tunnel IP). The host is saved as a separate "(VPN)" entry.
-- **VPN tab → NetBird**: management server URL + setup key (unchanged from the original fork).
-- Same data folder as the official build (`sdmc:/switch/Moonlight-Switch/`): the client
-  certificate (`key/client.pem`, `key/key.pem`) and `settings.json` are reused as-is, so hosts
-  that are already paired stay paired.
+- Only the name changes: the data folder is still `sdmc:/switch/Moonlight-Switch/`, so the client
+  certificate (`key/client.pem`, `key/key.pem`) and `settings.json` of the official build are
+  reused as-is and hosts that are already paired stay paired.
 - Limits: IPv4 only, one remote host at a time through the tunnel, default Sunshine ports,
   Switch 1 only. Never commit a real `wg0.conf`.
 
-Build (devkitA64 container): see `.github/workflows/wireguard-nro.yml`. The VPN library lives in
-[SachD-Av/netbird-switch](https://github.com/SachD-Av/netbird-switch) (`wireguard` branch).
+Build (devkitA64 container): see `.github/workflows/wireguard-nro.yml`. The tunnel library is
+[SachD-Av/wg-switch](https://github.com/SachD-Av/wg-switch). History: started from jmpangilinan's
+NetBird proof of concept, merged with upstream; the NetBird client has since been removed.
 
 ---
+
 
 Moonlight-Switch is a port of [Moonlight Game Streaming Project](https://github.com/moonlight-stream "Moonlight Game Streaming Project") for Nintendo Switch and Nintendo Switch 2.
 
