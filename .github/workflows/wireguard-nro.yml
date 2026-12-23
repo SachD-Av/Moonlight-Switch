@@ -4,7 +4,7 @@ name: WireGuard NRO (Switch 1)
 # tunnel. Fork-specific: the upstream workflows are left untouched.
 on:
   push:
-    branches: [ master, onefork ]
+    branches: [ master ]
   workflow_dispatch:
 
 permissions:

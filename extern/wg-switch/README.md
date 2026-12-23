@@ -11,7 +11,7 @@ app → 127.0.0.1 (TCP/UDP proxy)
     → UDP to the Endpoint of a standard WireGuard configuration
 ```
 
-Part of [SachD-Av/Moonlight-Switch](https://github.com/SachD-Av/Moonlight-Switch)
+Part of [SachD-Av/moonlight-wg](https://github.com/SachD-Av/moonlight-wg)
 ("moonlight-wg"), used to stream from a PC behind a plain WireGuard server (PiVPN...).
 
 ## Origin
