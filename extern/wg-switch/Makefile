@@ -25,7 +25,7 @@ INCLUDE  := -I$(TOPDIR)/include \
             -I$(LIBNX)/include \
             -I$(PORTLIBS_PATH)/switch/include
 
-CORE_OBJS := wg_switch.o wg_conf.o socket_fixed.o
+CORE_OBJS := wg_switch.o wg_conf.o wg_classify.o socket_fixed.o
 SRCDIR    := $(TOPDIR)/source
 
 .PHONY: all clean
@@ -44,6 +44,7 @@ $(LIBRARY).a: $(CORE_OBJS) | $(WG_NX_LIB)
 	@$(AR) -rcs $@ $(CORE_OBJS)
 
 wg_switch.o:      $(SRCDIR)/wg_switch.c;      @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+wg_classify.o:    $(SRCDIR)/wg_classify.c;    @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
 wg_conf.o:        $(SRCDIR)/wg_conf.c;        @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
 socket_fixed.o:   socket_fixed.c;             @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
 handle_full.o:    handle_full.c;              @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@

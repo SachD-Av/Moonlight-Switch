@@ -3,8 +3,10 @@
 //
 // WGS_DEBUG_LOG: set to 1 for hot-path logging, 0 for release.
 // WGS_VERBOSE: set to 1 for info logs (connect, proxy, KA), 0 to silence.
+// Keep it 0 for release builds: several of these logs sit on the per-packet
+// path, some while the lwIP mutex is held.
 #define WGS_DEBUG_LOG 0
-#define WGS_VERBOSE   1
+#define WGS_VERBOSE   0
 
 #include <stdio.h>
 #include <time.h>
@@ -28,6 +30,7 @@ static void nb_ts(void) {
 
 #include "wg_switch.h"
 #include "wg_conf.h"
+#include "wg_classify.h"
 #include "wg_internal.h"
 #include "wg_netif.h"
 #include "lwip/init.h"
@@ -64,6 +67,30 @@ static void nb_socks_reset(void);  // defined after g_socks below
 
 // lwip_init() must run exactly once per process.
 bool nb_lwip_inited = false;
+
+// ─── Receive scheduling ───────────────────────────────────────
+// Everything the host sends (video, audio, control) comes through one
+// socket and one thread. Audio is a small packet every 5 ms and cannot wait
+// behind the burst of full-size packets of a video frame: the WireGuard
+// engine delivers the packets flagged here first.
+static int wgs_priority_classifier(void *user, const void *data, size_t len) {
+    (void)user;
+    return wgs_is_latency_sensitive(data, len);
+}
+
+// The tunnel receive thread feeds every stream of the session: run it above
+// the UI thread (0x20) and off the UI core, so drawing a frame never delays
+// packet delivery. It spends most of its time blocked in the socket.
+static void wgs_thread_setup(WgThreadName name, void *user) {
+    (void)user;
+    if (name != WG_THREAD_NAME_RECV) return;
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x1F);
+    s32 preferred = -1;
+    u64 mask = 0;
+    if (R_SUCCEEDED(svcGetThreadCoreMask(&preferred, &mask, CUR_THREAD_HANDLE)) &&
+        (mask & 0x2) && preferred != 1)
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, (u32)mask);
+}
 
 // ─── Recv callback (lwIP) ─────────────────────────────────────
 
@@ -210,6 +237,8 @@ int wgs_init_from_file(const char *conf_path,
     mutexUnlock(&g_lwip_mutex);
 
     wg_set_recv_callback(g_tunnel, wg_to_lwip_cb, &g_netif);
+    wg_set_priority_classifier(g_tunnel, wgs_priority_classifier, NULL);
+    wg_thread_set_affinity_cb(wgs_thread_setup, NULL);
     snprintf(g_our_ip, sizeof(g_our_ip), "%s", addr_buf);
     g_ready = true;   // before wg_start: wg_to_lwip_cb drops packets until ready
 
@@ -927,21 +956,16 @@ static void udp_lwip_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     dest.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     dest.sin_port = ur->client_port;  // already network byte order from recvfrom
     
-    // Match Go client's buffer size (8820) to avoid truncating large packets
-    size_t len = p->tot_len;
-    if (len > 8820) {
-        WGS_INFO("[WGS-UDP] WARNING: truncating %zu→8820 port %u\n", len, ur->local_port);
-        len = 8820;
-    }
-    uint8_t buf[8820];
-    pbuf_copy_partial(p, buf, len, 0);
-    // Lightweight debug: log video packets only, every 30th
-    static int vid_count = 0;
-    if (ur->local_port == 47998 && (++vid_count % 30 == 1))
-        WGS_INFO("[WGS-UDP] recv %zu bytes port %u → client:%u (count=%d)\n",
-                len, ur->local_port, ntohs(ur->client_port), vid_count);
-    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
-        // Drop silently on error (lwIP already handled the PCB, data is lost)
+    // Decrypted datagrams arrive as one contiguous pbuf: forward the payload
+    // in place. Only chained pbufs (reassembled fragments) need a copy.
+    if (p->next == NULL) {
+        (void)sendto(ur->local_fd, p->payload, p->len, 0, (struct sockaddr*)&dest, sizeof(dest));
+    } else {
+        static uint8_t buf[8820];   // only touched under g_lwip_mutex
+        size_t len = p->tot_len;
+        if (len > sizeof(buf)) len = sizeof(buf);
+        pbuf_copy_partial(p, buf, (u16_t)len, 0);
+        (void)sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest));
     }
     pbuf_free(p);
 }

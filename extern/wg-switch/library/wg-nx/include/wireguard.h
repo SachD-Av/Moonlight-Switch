@@ -84,6 +84,13 @@ void wg_set_static_mode(WgTunnel* tun, int enabled);
 int wg_add_allowed_ip(WgTunnel* tun, uint32_t net, uint32_t mask);
 // 1 if `ip` (network byte order) is covered by AllowedIPs.
 int wg_route_allowed(WgTunnel* tun, uint32_t ip);
+// Optional classifier run on every decrypted packet of a receive batch:
+// return non-zero for latency-sensitive packets (e.g. audio), they are handed
+// to the recv callback before the rest of the batch. Order inside each class
+// is preserved. Set before wg_start().
+typedef int (*WgPriorityCallback)(void* user, const void* data, size_t len);
+void wg_set_priority_classifier(WgTunnel* tun, WgPriorityCallback cb, void* user);
+
 // Like wg_connect() but gives up after `max_attempts` handshake attempts
 // (each one waits ~5 s for the response).
 int wg_connect_ex(WgTunnel* tun, int max_attempts);

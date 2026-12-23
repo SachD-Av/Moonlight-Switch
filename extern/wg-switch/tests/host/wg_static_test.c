@@ -3,6 +3,9 @@
 // (wg_responder.py). Keys are generated at run time by run.sh.
 #include "wg_conf.h"
 #include "wireguard.h"
+#include "wg_classify.h"
+#include <stdlib.h>
+#include <time.h>
 #include "wg_internal.h"
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -18,6 +21,68 @@ static int on_recv(void *user, WgRecvSlot *slot, const void *data, size_t len) {
     if (len == g_expect_len && memcmp(data, g_expect, len) == 0) g_echo_ok++;
     else g_echo_bad++;
     return 0;
+}
+
+// ─── Stream scenario (audio behind video bursts) ─────────────
+// The consumer models the console: handing one packet to the application
+// costs a fixed time (loopback sendto through the bsd service), so a burst of
+// video packets takes several milliseconds to deliver.
+#define DELIVERY_COST_NS 300000   // per packet
+
+static volatile int g_stream_mode = 0, g_stream_done = 0;
+static int g_audio_n = 0, g_audio_lost = 0, g_video_n = 0;
+static uint32_t g_audio_next = 0;
+static double g_late_ms[8192];
+
+static uint64_t now_real_ns(void) {
+    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+static void burn(uint64_t ns) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t end = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec + ns;
+    for (;;) {
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        if ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec >= end) break;
+    }
+}
+static int on_stream(void *user, WgRecvSlot *slot, const void *data, size_t len) {
+    (void)user; (void)slot;
+    const uint8_t *p = data;
+    if (len < 40) return 0;
+    uint16_t sport = (uint16_t)((p[20] << 8) | p[21]);
+    uint32_t seq; uint64_t sent;
+    memcpy(&seq, p + 28, 4); memcpy(&sent, p + 32, 8);
+    burn(DELIVERY_COST_NS);
+    if (sport == WGS_PORT_AUDIO) {
+        if (seq == 0xFFFFFFFFu) { g_stream_done = 1; return 0; }
+        if (seq > g_audio_next) g_audio_lost += (int)(seq - g_audio_next);
+        g_audio_next = seq + 1;
+        if (g_audio_n < 8192) g_late_ms[g_audio_n] = (double)(now_real_ns() - sent) / 1e6;
+        g_audio_n++;
+    } else {
+        g_video_n++;
+    }
+    return 0;
+}
+static int cmp_d(const void *a, const void *b) { double x = *(const double*)a, y = *(const double*)b; return x < y ? -1 : x > y; }
+static int classify(void *user, const void *data, size_t len) { (void)user; return wgs_is_latency_sensitive(data, len); }
+
+// Returns the 99th percentile of audio lateness (ms), <0 on failure.
+static double stream_round(WgTunnel *tun, int prioritise, int secs, int burst) {
+    g_audio_n = g_audio_lost = g_video_n = 0; g_audio_next = 0; g_stream_done = 0;
+    wg_set_priority_classifier(tun, prioritise ? classify : NULL, NULL);
+    wg_set_recv_callback(tun, on_stream, NULL);
+    char cmd[64]; snprintf(cmd, sizeof(cmd), "STREAM:%d:%d", secs, burst);
+    if (wg_send(tun, cmd, strlen(cmd)) < 0) return -1;
+    for (int t = 0; t < (secs + 5) * 100 && !g_stream_done; t++) usleep(10000);
+    if (!g_stream_done || g_audio_n < 10) return -1;
+    int n = g_audio_n < 8192 ? g_audio_n : 8192;
+    qsort(g_late_ms, n, sizeof(double), cmp_d);
+    double p50 = g_late_ms[n / 2], p99 = g_late_ms[(n * 99) / 100], mx = g_late_ms[n - 1];
+    printf("stream %-12s audio=%d lost=%d video=%d | audio lateness p50=%.2f ms p99=%.2f ms max=%.2f ms\n",
+           prioritise ? "(priority)" : "(plain FIFO)", g_audio_n, g_audio_lost, g_video_n, p50, p99, mx);
+    return g_audio_lost > g_audio_n / 50 ? -1 : p99;
 }
 
 static int echo_round(WgTunnel *tun, size_t len, int wait_ms) {
@@ -74,6 +139,17 @@ int main(int argc, char **argv) {
         if (r != 0) { printf("FAIL echo len=%zu (%d)\n", sizes[i], r); return 1; }
     }
     printf("PASS echo (6 sizes), bad=%d\n", g_echo_bad);
+
+    // Audio behind video bursts: 60 fps x 40 packets (~20 Mbit/s) + audio every 5 ms.
+    {
+        double fifo = stream_round(tun, 0, 4, 40);
+        double prio = stream_round(tun, 1, 4, 40);
+        if (fifo < 0 || prio < 0) { printf("FAIL stream (loss or timeout)\n"); return 1; }
+        if (prio > 3.0 || prio > fifo / 2) { printf("FAIL audio priority (p99 %.2f ms vs %.2f ms FIFO)\n", prio, fifo); return 1; }
+        printf("PASS audio priority (p99 %.2f ms -> %.2f ms)\n", fifo, prio);
+        wg_set_priority_classifier(tun, NULL, NULL);
+        wg_set_recv_callback(tun, on_recv, NULL);
+    }
 
     if (long_run) {
         // 1) the responder drops its session after 12 echoes ("server reboot"):

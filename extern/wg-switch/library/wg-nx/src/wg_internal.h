@@ -185,6 +185,8 @@ struct WgTunnel {
     uint8_t send_buffer[2048];
     WgRecvCallback recv_cb;
     void* recv_cb_user;
+    WgPriorityCallback priority_cb;
+    void* priority_cb_user;
     bool running;
 
     uint64_t last_sent;
@@ -247,6 +249,8 @@ int wg_socket_open(WgTunnel* tun);
 int wg_socket_send(WgTunnel* tun, const void* data, size_t len);
 int wg_socket_send_to(WgTunnel* tun, const uint8_t* relay_hash, const void* data, size_t len);
 int wg_socket_recv(WgTunnel* tun, void* buf, size_t len, int timeout_ms);
+// Non-blocking read of one already queued datagram (WG_ERR_TIMEOUT if none).
+int wg_socket_recv_nowait(WgTunnel* tun, void* buf, size_t len);
 
 void wg_socket_close(WgTunnel* tun);
 void wg_update_endpoint_from_recv(WgTunnel* tun);

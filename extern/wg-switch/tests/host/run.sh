@@ -41,7 +41,7 @@ PersistentKeepalive = 25\r
 PY
 
 cc -O1 -g -w -include "$HERE/shim/neon_clang_fix.h" -o "$TMP/wgtest" -I"$HERE/shim" -I"$ROOT/include" -I"$WG/include" -I"$WG/src" -I"$WG/library/crypto" \
-   "$HERE/wg_static_test.c" "$ROOT/source/wg_conf.c" \
+   "$HERE/wg_static_test.c" "$ROOT/source/wg_conf.c" "$ROOT/source/wg_classify.c" \
    "$WG/src/wireguard.c" "$WG/src/wg_noise.c" "$WG/src/wg_crypto.c" "$WG/src/wg_counter.c" \
    "$WG/src/wg_thread.c" "$WG/src/platform_switch.c" "$WG/src/blake2s_neon.c" \
    "$WG/src/wg_chacha20_neon.c" "$WG/src/wg_poly1305_neon.c" \

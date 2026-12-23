@@ -88,6 +88,40 @@ def main():
             if not plain:
                 print("keepalive", flush=True); continue
             data_count += 1
+            if plain.startswith(b"STREAM"):
+                # Stream scenario: for `secs` seconds, a 60 fps "video" of
+                # `burst` full-size packets per frame plus one small "audio"
+                # packet every 5 ms, like a Sunshine session. Each packet is a
+                # minimal IPv4/UDP datagram (source port = stream) carrying a
+                # sequence number and the send time (ns).
+                _, secs, burst = plain.split(b":")
+                secs = int(secs); burst = int(burst)
+                def dgram(sport, seq, size):
+                    body = struct.pack("<IQ", seq, time.time_ns()).ljust(size - 28, b"\x00")
+                    ip = bytes([0x45, 0, (size >> 8) & 255, size & 255, 0, 0, 0, 0, 64, 17, 0, 0,
+                                192, 168, 1, 52, 10, 4, 196, 5])
+                    udp = struct.pack(">HHHH", sport, sport, size - 20, 0)
+                    return ip + udp + body
+                def send(p):
+                    out = b"\x04\x00\x00\x00" + sess["theirs"] + struct.pack("<Q", sess["ctr"])
+                    out += ChaCha20Poly1305(sess["send"]).encrypt(nonce(sess["ctr"]), p, b"")
+                    sess["ctr"] += 1
+                    sock.sendto(out, addr)
+                start = time.monotonic(); aseq = vseq = 0; next_a = next_v = 0.0
+                while True:
+                    now = time.monotonic() - start
+                    if now >= secs: break
+                    if now >= next_v:
+                        for _ in range(burst):
+                            send(dgram(47998, vseq, 1052)); vseq += 1
+                        next_v += 1 / 60
+                    if now >= next_a:
+                        send(dgram(48000, aseq, 228)); aseq += 1
+                        next_a += 0.005
+                    time.sleep(0.0005)
+                send(dgram(48000, 0xFFFFFFFF, 228))
+                print(f"stream done: {aseq} audio, {vseq} video", flush=True)
+                continue
             if a.amnesia and data_count == a.amnesia and not forgot:
                 print("amnesia: dropping session", flush=True)
                 sess = None; forgot = True; continue

@@ -532,6 +532,12 @@ int wg_rekey(WgTunnel* tun) {
 
 // ─── Static (plain WireGuard) mode helpers ───────────────────
 
+void wg_set_priority_classifier(WgTunnel* tun, WgPriorityCallback cb, void* user) {
+    if (!tun) return;
+    tun->priority_cb = cb;
+    tun->priority_cb_user = user;
+}
+
 void wg_set_static_mode(WgTunnel* tun, int enabled) {
     if (tun) tun->static_mode = enabled != 0;
 }
@@ -588,211 +594,318 @@ static bool wg_needs_rekey(WgTunnel* tun) {
     return false;
 }
 
+// Handles one datagram read from the socket. Handshake/cookie messages and
+// keepalives are consumed here. Returns true when the datagram carried data:
+// *data/*len then point at the decrypted payload inside the slot (the caller
+// delivers it and releases the slot); otherwise the slot is already released.
+static bool wg_recv_process(WgTunnel* tun, WgRecvSlot* slot, uint8_t* packet, int received,
+                            const uint8_t** data, size_t* len) {
+
+    if ((size_t)received < sizeof(WgTransport) + WG_AEAD_TAG_LEN) {
+        wg_log("recv: pkt too small (%d)", received);
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    WgTransport* transport = (WgTransport*)packet;
+    wg_log("recv: type=%d size=%d rekey=%d", transport->type, received, tun->session.rekey_in_progress);
+#if WG_DEBUG_LOG
+    fprintf(stderr, "[WG] recv: pkt type=%d size=%d\n", transport->type, received);
+#endif
+
+    if (transport->type != WG_MSG_TRANSPORT) {
+        if (transport->type == WG_MSG_HANDSHAKE_RESPONSE) {
+            const WgHandshakeResponse *resp = (const WgHandshakeResponse*)packet;
+            if (tun->session.rekey_in_progress) {
+                // Main tunnel rekey
+                wg_log("recv: handshake_response rekey=%d", tun->session.rekey_in_progress);
+                if ((size_t)received <= sizeof(tun->pending_response)) {
+                    memcpy(tun->pending_response, packet, received);
+                    tun->pending_response_len = received;
+                }
+            } else {
+                // Per-peer active handshake: find which peer sent the INIT
+                fprintf(stderr, "[WG] recv: HANDSHAKE_RESPONSE (receiver_idx=0x%08x)\n", resp->receiver_index);
+                for (int pi = 0; pi < tun->peer_count; pi++) {
+                    WgPeer *peer = &tun->peers[pi];
+                    if (peer->connected && !peer->session.valid &&
+                        peer->session.local_index == resp->receiver_index) {
+                        // Complete the handshake for this peer
+                        int perr = wg_handshake_init_process_response(tun, peer, resp);
+                        fprintf(stderr, "[WG] recv: per-peer handshake for peer[%d]: %s\n",
+                                pi, perr == WG_OK ? "OK" : "FAILED");
+                        break;
+                    }
+                }
+            }
+        } else if (transport->type == WG_MSG_COOKIE_REPLY) {
+            if ((size_t)received >= sizeof(WgCookieReply)) {
+                wg_process_cookie_reply(tun, (const WgCookieReply*)packet);
+                tun->pending_cookie = true;
+            }
+        } else if (transport->type == WG_MSG_HANDSHAKE_INIT) {
+            fprintf(stderr, "[WG] recv: HANDSHAKE_INIT received (%d bytes)\n", received);
+            if ((size_t)received >= sizeof(WgHandshakeInit)) {
+                int passive_err = wg_handshake_init_process(tun, (const WgHandshakeInit*)packet);
+                if (passive_err == WG_OK) {
+                    fprintf(stderr, "[WG] recv: passive handshake from peer OK\n");
+                    // Send keepalive to newly connected peer
+                    for (int pi = 0; pi < tun->peer_count; pi++) {
+                        if (tun->peers[pi].connected && tun->peers[pi].session.valid) {
+                            wg_send_keepalive_to_peer(tun, &tun->peers[pi]);
+                            break;
+                        }
+                    }
+                } else {
+                    fprintf(stderr, "[WG] recv: passive handshake failed (%d)\n", passive_err);
+                }
+            }
+        } else {
+            wg_log("recv: not transport (type=%d)", transport->type);
+        }
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    uint32_t cur_idx = __atomic_load_n(&tun->session.local_index, __ATOMIC_ACQUIRE);
+    __atomic_load_n(&tun->session.rekey_in_progress, __ATOMIC_ACQUIRE);
+    
+    // Multi-peer: find peer by receiver_index
+    WgPeer* peer = wg_find_peer_by_local_index(tun, transport->receiver_index);
+    WgSession* sess = NULL;
+    
+#if WG_DEBUG_LOG
+    fprintf(stderr, "[WG] recv: receiver_idx=0x%08x peer_found=%d\n",
+            transport->receiver_index, peer ? 1 : 0);
+#endif
+    
+    if (peer) {
+        // Found matching peer
+        if (transport->receiver_index == peer->session.local_index)
+            sess = &peer->session;
+        else if (peer->prev_session.valid &&
+                 transport->receiver_index == peer->prev_session.local_index)
+            sess = &peer->prev_session;
+    }
+    
+    // Also check legacy single-peer session
+    if (!sess) {
+        if (transport->receiver_index == cur_idx) {
+            sess = &tun->session;
+        } else if (transport->receiver_index == tun->session.old_local_index) {
+            sess = &tun->session;
+        } else if (tun->prev_session.valid &&
+                   transport->receiver_index == tun->prev_session.local_index) {
+            sess = &tun->prev_session;
+        }
+    }
+    
+    if (!sess) {
+        fprintf(stderr, "[WG] recv: idx mismatch got=0x%08x (peers=%d)\n",
+               transport->receiver_index, tun->peer_count);
+        wg_log("recv: idx mismatch (got=%08x want=%08x prev_valid=%d prev_idx=%08x old_idx=%08x)",
+               transport->receiver_index, cur_idx,
+               tun->prev_session.valid, tun->prev_session.local_index,
+               tun->session.old_local_index);
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    uint64_t sess_elapsed = wg_time_now() - sess->last_handshake;
+    if (sess_elapsed >= (uint64_t)WG_REJECT_AFTER_TIME * 1000000000ULL) {
+        wg_log("recv: session expired, dropping transport");
+        if (peer && sess == &peer->prev_session) {
+            crypto_wipe(&peer->prev_session, sizeof(peer->prev_session));
+            peer->prev_session.valid = false;
+        }
+        if (sess == &tun->prev_session) {
+            crypto_wipe(&tun->prev_session, sizeof(tun->prev_session));
+            tun->prev_session.valid = false;
+        }
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    size_t ciphertext_len = received - sizeof(WgTransport);
+    size_t plaintext_len = ciphertext_len - WG_AEAD_TAG_LEN;
+
+    if (plaintext_len == 0 && !tun->static_mode) {
+        sess->last_received = wg_time_now();
+        if (peer) { peer->last_sent = wg_time_now(); peer->connected = true; }
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    int err = wg_aead_decrypt(transport->encrypted_data, sess->receiving_key, transport->counter, transport->encrypted_data, ciphertext_len, NULL, 0);
+    if (err != 0) {
+        fprintf(stderr, "[WG] recv: decrypt FAILED (ctr=%llu)\n", (unsigned long long)transport->counter);
+        wg_log("recv: decrypt failed (ctr=%llu)", (unsigned long long)transport->counter);
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    if (!wg_counter_validate(&sess->replay, transport->counter)) {
+        wg_log("recv: replay detected (ctr=%llu)", (unsigned long long)transport->counter);
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    sess->last_received = wg_time_now();
+    sess->receiving_counter = transport->counter + 1;
+    if (peer) peer->connected = true;
+    tun->awaiting_reply_since = 0;   // the peer is alive
+
+    wg_mutex_lock(&tun->send_mutex);
+    wg_update_endpoint_from_recv(tun);
+    wg_mutex_unlock(&tun->send_mutex);
+
+    if (plaintext_len == 0) {
+        // Authenticated keepalive (static mode): nothing to deliver.
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+
+    if (!slot || !tun->recv_cb) {
+        if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+        return false;
+    }
+    *data = transport->encrypted_data;
+    *len = plaintext_len;
+    return true;
+}
+
+// Receive scheduling. Datagrams are read in batches: one blocking wait, then
+// everything already queued on the socket without another poll (one syscall
+// per datagram instead of two). They are authenticated/decrypted in arrival
+// order (replay window, session switch) and queued for delivery. Packets the
+// priority classifier flags (audio) are delivered at once; the others are
+// delivered a few at a time, and between two slices the socket is drained
+// again. A video frame arrives as a burst of dozens of full-size packets:
+// with plain FIFO delivery an audio packet queued behind the burst waits for
+// every one of them, which is heard as stutter.
+#define WG_RECV_QUEUE 128   // half of the slot pool
+#define WG_RECV_SLICE 6     // normal packets delivered between two drains
+
+typedef struct {
+    WgRecvSlot* slot;
+    int received;
+    struct sockaddr_in src;
+    const uint8_t* data;    // NULL once delivered / consumed
+    size_t len;
+    int priority;
+} WgRecvItem;
+
 static void* recv_thread_func(void* arg) {
     WgTunnel* tun = (WgTunnel*)arg;
     wg_thread_set_affinity(WG_THREAD_NAME_RECV);
     uint64_t total_recv = 0;
     uint64_t last_log = 0;
     static uint8_t fallback_packet[WG_MAX_PACKET_SIZE];
+    static WgRecvItem queue[WG_RECV_QUEUE];
+    int count = 0;      // items in queue[]
+    int processed = 0;  // queue[0..processed) already decrypted
+    int next = 0;       // first normal item that may still be pending
 
     wg_log("recv thread started");
 
     while (!wg_stop_cond_check(&tun->stop_cond)) {
-        WgRecvSlot* slot = wg_recv_pool_acquire(&tun->recv_pool);
-        uint8_t* packet = slot ? slot->data : fallback_packet;
+        // 1. Read. Block only when nothing is waiting for delivery.
+        if (next >= count) {
+            count = processed = next = 0;
 
-        int received = wg_socket_recv(tun, packet, WG_MAX_PACKET_SIZE, 100);
+            WgRecvSlot* slot = wg_recv_pool_acquire(&tun->recv_pool);
+            uint8_t* packet = slot ? slot->data : fallback_packet;
+            int received = wg_socket_recv(tun, packet, WG_MAX_PACKET_SIZE, 100);
 
-        if (received < 0) {
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            if (received == WG_ERR_TIMEOUT) {
-                uint64_t now = wg_time_now();
-                if (now - last_log > 5000000000ULL) {
-                    wg_log("recv: total=%llu idx=%08x", (unsigned long long)total_recv, tun->session.local_index);
-                    last_log = now;
+            if (received < 0) {
+                if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
+                if (received == WG_ERR_TIMEOUT) {
+                    uint64_t now = wg_time_now();
+                    if (now - last_log > 5000000000ULL) {
+                        wg_log("recv: total=%llu idx=%08x", (unsigned long long)total_recv, tun->session.local_index);
+                        last_log = now;
+                    }
+                    continue;
                 }
+                wg_log("recv error: %d", received);
                 continue;
             }
-            wg_log("recv error: %d", received);
-            continue;
-        }
-
-        total_recv++;
-
-        if ((size_t)received < sizeof(WgTransport) + WG_AEAD_TAG_LEN) {
-            wg_log("recv: pkt too small (%d)", received);
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
-        }
-
-        WgTransport* transport = (WgTransport*)packet;
-        wg_log("recv: type=%d size=%d rekey=%d", transport->type, received, tun->session.rekey_in_progress);
-#if WG_DEBUG_LOG
-        fprintf(stderr, "[WG] recv: pkt type=%d size=%d\n", transport->type, received);
-#endif
-
-        if (transport->type != WG_MSG_TRANSPORT) {
-            if (transport->type == WG_MSG_HANDSHAKE_RESPONSE) {
-                const WgHandshakeResponse *resp = (const WgHandshakeResponse*)packet;
-                if (tun->session.rekey_in_progress) {
-                    // Main tunnel rekey
-                    wg_log("recv: handshake_response rekey=%d", tun->session.rekey_in_progress);
-                    if ((size_t)received <= sizeof(tun->pending_response)) {
-                        memcpy(tun->pending_response, packet, received);
-                        tun->pending_response_len = received;
-                    }
-                } else {
-                    // Per-peer active handshake: find which peer sent the INIT
-                    fprintf(stderr, "[WG] recv: HANDSHAKE_RESPONSE (receiver_idx=0x%08x)\n", resp->receiver_index);
-                    for (int pi = 0; pi < tun->peer_count; pi++) {
-                        WgPeer *peer = &tun->peers[pi];
-                        if (peer->connected && !peer->session.valid &&
-                            peer->session.local_index == resp->receiver_index) {
-                            // Complete the handshake for this peer
-                            int perr = wg_handshake_init_process_response(tun, peer, resp);
-                            fprintf(stderr, "[WG] recv: per-peer handshake for peer[%d]: %s\n",
-                                    pi, perr == WG_OK ? "OK" : "FAILED");
-                            break;
-                        }
-                    }
-                }
-            } else if (transport->type == WG_MSG_COOKIE_REPLY) {
-                if ((size_t)received >= sizeof(WgCookieReply)) {
-                    wg_process_cookie_reply(tun, (const WgCookieReply*)packet);
-                    tun->pending_cookie = true;
-                }
-            } else if (transport->type == WG_MSG_HANDSHAKE_INIT) {
-                fprintf(stderr, "[WG] recv: HANDSHAKE_INIT received (%d bytes)\n", received);
-                if ((size_t)received >= sizeof(WgHandshakeInit)) {
-                    int passive_err = wg_handshake_init_process(tun, (const WgHandshakeInit*)packet);
-                    if (passive_err == WG_OK) {
-                        fprintf(stderr, "[WG] recv: passive handshake from peer OK\n");
-                        // Send keepalive to newly connected peer
-                        for (int pi = 0; pi < tun->peer_count; pi++) {
-                            if (tun->peers[pi].connected && tun->peers[pi].session.valid) {
-                                wg_send_keepalive_to_peer(tun, &tun->peers[pi]);
-                                break;
-                            }
-                        }
-                    } else {
-                        fprintf(stderr, "[WG] recv: passive handshake failed (%d)\n", passive_err);
-                    }
-                }
-            } else {
-                wg_log("recv: not transport (type=%d)", transport->type);
+            if (!slot) {
+                // Pool exhausted: still run the protocol on it, nothing to deliver.
+                const uint8_t* d; size_t l;
+                (void)wg_recv_process(tun, NULL, packet, received, &d, &l);
+                total_recv++;
+                continue;
             }
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
+            queue[count].slot = slot;
+            queue[count].received = received;
+            queue[count].src = tun->recv_src;
+            count++;
+        }
+        while (count < WG_RECV_QUEUE) {
+            WgRecvSlot* more = wg_recv_pool_acquire(&tun->recv_pool);
+            if (!more)
+                break;
+            int r = wg_socket_recv_nowait(tun, more->data, WG_MAX_PACKET_SIZE);
+            if (r < 0) {
+                wg_recv_pool_release(&tun->recv_pool, more);
+                break;
+            }
+            queue[count].slot = more;
+            queue[count].received = r;
+            queue[count].src = tun->recv_src;
+            count++;
         }
 
-        uint32_t cur_idx = __atomic_load_n(&tun->session.local_index, __ATOMIC_ACQUIRE);
-        __atomic_load_n(&tun->session.rekey_in_progress, __ATOMIC_ACQUIRE);
-        
-        // Multi-peer: find peer by receiver_index
-        WgPeer* peer = wg_find_peer_by_local_index(tun, transport->receiver_index);
-        WgSession* sess = NULL;
-        
-#if WG_DEBUG_LOG
-        fprintf(stderr, "[WG] recv: receiver_idx=0x%08x peer_found=%d\n",
-                transport->receiver_index, peer ? 1 : 0);
-#endif
-        
-        if (peer) {
-            // Found matching peer
-            if (transport->receiver_index == peer->session.local_index)
-                sess = &peer->session;
-            else if (peer->prev_session.valid &&
-                     transport->receiver_index == peer->prev_session.local_index)
-                sess = &peer->prev_session;
-        }
-        
-        // Also check legacy single-peer session
-        if (!sess) {
-            if (transport->receiver_index == cur_idx) {
-                sess = &tun->session;
-            } else if (transport->receiver_index == tun->session.old_local_index) {
-                sess = &tun->session;
-            } else if (tun->prev_session.valid &&
-                       transport->receiver_index == tun->prev_session.local_index) {
-                sess = &tun->prev_session;
+        // 2. Authenticate + decrypt the new datagrams, in arrival order.
+        bool new_priority = false;
+        for (; processed < count; processed++) {
+            WgRecvItem* it = &queue[processed];
+            tun->recv_src = it->src;        // roaming follows this datagram's source
+            tun->recv_src_valid = true;
+            it->data = NULL;
+            it->len = 0;
+            it->priority = 0;
+            total_recv++;
+            if (wg_recv_process(tun, it->slot, it->slot->data, it->received, &it->data, &it->len) &&
+                tun->priority_cb && tun->priority_cb(tun->priority_cb_user, it->data, it->len)) {
+                it->priority = 1;
+                new_priority = true;
             }
         }
-        
-        if (!sess) {
-            fprintf(stderr, "[WG] recv: idx mismatch got=0x%08x (peers=%d)\n",
-                   transport->receiver_index, tun->peer_count);
-            wg_log("recv: idx mismatch (got=%08x want=%08x prev_valid=%d prev_idx=%08x old_idx=%08x)",
-                   transport->receiver_index, cur_idx,
-                   tun->prev_session.valid, tun->prev_session.local_index,
-                   tun->session.old_local_index);
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
-        }
+        tun->recv_src_valid = false;
 
-        uint64_t sess_elapsed = wg_time_now() - sess->last_handshake;
-        if (sess_elapsed >= (uint64_t)WG_REJECT_AFTER_TIME * 1000000000ULL) {
-            wg_log("recv: session expired, dropping transport");
-            if (peer && sess == &peer->prev_session) {
-                crypto_wipe(&peer->prev_session, sizeof(peer->prev_session));
-                peer->prev_session.valid = false;
+        // 3. Deliver every pending priority packet now.
+        if (new_priority) {
+            for (int i = next; i < count; i++) {
+                WgRecvItem* it = &queue[i];
+                if (!it->data || !it->priority)
+                    continue;
+                int retained = tun->recv_cb(tun->recv_cb_user, it->slot, it->data, it->len);
+                if (!retained) wg_recv_pool_release(&tun->recv_pool, it->slot);
+                it->data = NULL;
             }
-            if (sess == &tun->prev_session) {
-                crypto_wipe(&tun->prev_session, sizeof(tun->prev_session));
-                tun->prev_session.valid = false;
-            }
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
         }
 
-        size_t ciphertext_len = received - sizeof(WgTransport);
-        size_t plaintext_len = ciphertext_len - WG_AEAD_TAG_LEN;
-
-        if (plaintext_len == 0 && !tun->static_mode) {
-            sess->last_received = wg_time_now();
-            if (peer) { peer->last_sent = wg_time_now(); peer->connected = true; }
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
+        // 4. Deliver a slice of the normal packets, then go back to the socket.
+        int budget = WG_RECV_SLICE;
+        while (next < count && budget > 0) {
+            WgRecvItem* it = &queue[next++];
+            if (!it->data)
+                continue;
+            int retained = tun->recv_cb(tun->recv_cb_user, it->slot, it->data, it->len);
+            if (!retained) wg_recv_pool_release(&tun->recv_pool, it->slot);
+            it->data = NULL;
+            budget--;
         }
+    }
 
-        int err = wg_aead_decrypt(transport->encrypted_data, sess->receiving_key, transport->counter, transport->encrypted_data, ciphertext_len, NULL, 0);
-        if (err != 0) {
-            fprintf(stderr, "[WG] recv: decrypt FAILED (ctr=%llu)\n", (unsigned long long)transport->counter);
-            wg_log("recv: decrypt failed (ctr=%llu)", (unsigned long long)transport->counter);
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
-        }
-
-        if (!wg_counter_validate(&sess->replay, transport->counter)) {
-            wg_log("recv: replay detected (ctr=%llu)", (unsigned long long)transport->counter);
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
-        }
-
-        sess->last_received = wg_time_now();
-        sess->receiving_counter = transport->counter + 1;
-        if (peer) peer->connected = true;
-        tun->awaiting_reply_since = 0;   // the peer is alive
-
-        wg_mutex_lock(&tun->send_mutex);
-        wg_update_endpoint_from_recv(tun);
-        wg_mutex_unlock(&tun->send_mutex);
-
-        if (plaintext_len == 0) {
-            // Authenticated keepalive (static mode): nothing to deliver.
-            if (slot) wg_recv_pool_release(&tun->recv_pool, slot);
-            continue;
-        }
-
-        /* Hand plaintext to the consumer. */
-#if WG_DEBUG_LOG
-        fprintf(stderr, "[WG] recv: transport plaintext %zu bytes (peer_ip=0x%08x)\n",
-                plaintext_len, peer ? (unsigned)peer->ip_raw : 0);
-#endif
-        if (tun->recv_cb && slot) {
-            int retained = tun->recv_cb(tun->recv_cb_user, slot, transport->encrypted_data, plaintext_len);
-            if (!retained) wg_recv_pool_release(&tun->recv_pool, slot);
-        } else if (slot) {
-            wg_recv_pool_release(&tun->recv_pool, slot);
+    // Stopping: give back the slots of anything still queued.
+    for (int i = next; i < count; i++) {
+        if (i < processed) {
+            if (queue[i].data) wg_recv_pool_release(&tun->recv_pool, queue[i].slot);
+        } else {
+            wg_recv_pool_release(&tun->recv_pool, queue[i].slot);
         }
     }
 

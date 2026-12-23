@@ -22,8 +22,14 @@ int wg_socket_open(WgTunnel* tun) {
     int yes = 1;
     setsockopt(tun->socket_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-    int rcvbuf = 0x19000;
-    setsockopt(tun->socket_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    // A keyframe is a burst of hundreds of datagrams: ask for the biggest
+    // receive buffer the system grants (it refuses sizes above its limit).
+    static const int rcvbuf_sizes[] = { 0x100000, 0x80000, 0x40000, 0x19000 };
+    for (size_t i = 0; i < sizeof(rcvbuf_sizes) / sizeof(rcvbuf_sizes[0]); i++) {
+        int rcvbuf = rcvbuf_sizes[i];
+        if (setsockopt(tun->socket_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == 0)
+            break;
+    }
 
     int flags = fcntl(tun->socket_fd, F_GETFL, 0);
     if (flags >= 0) {
@@ -93,6 +99,22 @@ int wg_socket_recv(WgTunnel* tun, void* buf, size_t len, int timeout_ms) {
     tun->recv_src = src;
     tun->recv_src_valid = true;
 
+    return (int)received;
+}
+
+int wg_socket_recv_nowait(WgTunnel* tun, void* buf, size_t len) {
+    if (tun->socket_fd < 0)
+        return WG_ERR_TIMEOUT;
+
+    struct sockaddr_in src;
+    socklen_t src_len = sizeof(src);
+    ssize_t received = recvfrom(tun->socket_fd, buf, len, MSG_DONTWAIT,
+                                (struct sockaddr*)&src, &src_len);
+    if (received < 0)
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? WG_ERR_TIMEOUT : WG_ERR_SOCKET;
+
+    tun->recv_src = src;
+    tun->recv_src_valid = true;
     return (int)received;
 }
 
