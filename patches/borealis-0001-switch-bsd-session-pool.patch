@@ -1,0 +1,26 @@
+diff --git a/library/lib/platforms/switch/switch_wrapper.c b/library/lib/platforms/switch/switch_wrapper.c
+index 95b6830a..b32b5b8e 100644
+--- a/library/lib/platforms/switch/switch_wrapper.c
++++ b/library/lib/platforms/switch/switch_wrapper.c
+@@ -115,13 +115,19 @@ void userAppInit()
+     AppletType at        = appletGetAppletType();
+     if (at == AppletType_Application || at == AppletType_SystemApplication)
+     {
+-        cfg.num_bsd_sessions = 12; // default is 3
++        // Each blocking bsd call (recv/send/poll) occupies a session for its
++        // full duration. NetBird adds ~10 threads doing concurrent blocking
++        // socket I/O (relay TLS read, signal read, proxy listeners, 4 UDP
++        // relays, writer thread) on top of curl + Moonlight — 12 was at the
++        // exhaustion edge, and an exhausted pool blocks bsdSend inside the
++        // lwIP lock, freezing the app.
++        cfg.num_bsd_sessions = 16; // default is 3
+         cfg.sb_efficiency    = 8; // default is 4
+         socketInitializeLargeUdp(cfg);
+     }
+     else
+     {
+-        cfg.num_bsd_sessions = 2;
++        cfg.num_bsd_sessions = 6; // applet mode: 2 starves NetBird's threads
+         cfg.sb_efficiency    = 1;
+         socketInitialize(&cfg);
+     }

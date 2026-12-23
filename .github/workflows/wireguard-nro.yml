@@ -4,7 +4,7 @@ name: WireGuard NRO (Switch 1)
 # tunnel. Fork-specific: the upstream workflows are left untouched.
 on:
   push:
-    branches: [ wireguard, wg-switch, master ]
+    branches: [ master, onefork ]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,11 @@ jobs:
         run: |
           "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" --version | head -1 || true
           dkp-pacman -Q | grep -E 'switch-(mbedtls|curl|ffmpeg|enet)|^libnx|devkitA64' || true
+
+      - name: Apply submodule patches (borealis, moonlight-common-c)
+        run: |
+          command -v patch >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends patch)
+          sh scripts/apply-submodule-patches.sh
 
       - name: Remove useless fonts
         run: rm -rf ./resources/font

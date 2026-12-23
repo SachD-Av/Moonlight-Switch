@@ -16,9 +16,20 @@ WireGuard client that lives inside the application (the console has no system VP
 - Limits: IPv4 only, one remote host at a time through the tunnel, default Sunshine ports,
   Switch 1 only. Never commit a real `wg0.conf`.
 
-Build (devkitA64 container): see `.github/workflows/wireguard-nro.yml`. The tunnel library is
-[SachD-Av/wg-switch](https://github.com/SachD-Av/wg-switch). History: started from jmpangilinan's
-NetBird proof of concept, merged with upstream; the NetBird client has since been removed.
+Build (devkitA64 container): see `.github/workflows/wireguard-nro.yml`.
+
+Layout of the fork-specific parts (this repository is self-contained, no other fork is needed):
+
+- `extern/wg-switch/` — the tunnel library, vendored: WireGuard engine (`library/wg-nx`, from
+  xlanor's wg-nx), lwIP glue, 127.0.0.1 TCP/UDP proxy, `.conf` parser, host tests. lwIP itself
+  is a submodule of the upstream `lwip-tcpip/lwip`.
+- `extern/borealis`, `extern/moonlight-common-c` — the **upstream** XITRIX submodules at the
+  upstream pins. The two small changes the tunnel needs (bigger bsd session pool; loopback
+  treated as private + `select()` based polling) are `patches/*.patch`, applied by
+  `scripts/apply-submodule-patches.sh` (run by CMake for Switch 1 and by the workflow, idempotent).
+
+History: started from jmpangilinan's NetBird proof of concept, merged with upstream; the NetBird
+client has since been removed.
 
 ---
 

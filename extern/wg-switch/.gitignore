@@ -1,0 +1,9 @@
+*.o
+*.o.d
+*.a
+*.elf
+*.nro
+*.map
+nxlink*.log
+build/
+.DS_Store

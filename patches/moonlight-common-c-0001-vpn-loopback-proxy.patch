@@ -1,0 +1,71 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 904bff0..673052c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ 
+ cmake_minimum_required(VERSION 3.1...4.0)
+ project(moonlight-common-c LANGUAGES C)
++include(CheckFunctionExists)
+ 
+ string(TOUPPER "x${CMAKE_BUILD_TYPE}" BUILD_TYPE)
+ set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+diff --git a/src/PlatformSockets.c b/src/PlatformSockets.c
+index 25236a1..9298b57 100644
+--- a/src/PlatformSockets.c
++++ b/src/PlatformSockets.c
+@@ -164,6 +164,30 @@ int pollSockets(struct pollfd* pollFds, int pollFdsCount, int timeoutMs) {
+     else {
+         return poll(pollFds, pollFdsCount, timeoutMs);
+     }
++#elif defined(__SWITCH__)
++    // On Switch, use select() to avoid poll() crashes with nxlink
++    fd_set readFds, writeFds, exceptFds;
++    int i, err, nfds;
++    struct timeval tv;
++    FD_ZERO(&readFds); FD_ZERO(&writeFds); FD_ZERO(&exceptFds);
++    nfds = 0;
++    for (i = 0; i < pollFdsCount; i++) {
++        pollFds[i].revents = 0;
++        if (pollFds[i].events & POLLIN)  { FD_SET(pollFds[i].fd, &readFds);  nfds = pollFds[i].fd + 1 > nfds ? pollFds[i].fd + 1 : nfds; }
++        if (pollFds[i].events & POLLOUT) { FD_SET(pollFds[i].fd, &writeFds); nfds = pollFds[i].fd + 1 > nfds ? pollFds[i].fd + 1 : nfds; }
++        if (pollFds[i].events & POLLPRI) { FD_SET(pollFds[i].fd, &exceptFds); nfds = pollFds[i].fd + 1 > nfds ? pollFds[i].fd + 1 : nfds; }
++    }
++    tv.tv_sec = timeoutMs / 1000;
++    tv.tv_usec = (timeoutMs % 1000) * 1000;
++    err = select(nfds, &readFds, &writeFds, &exceptFds, timeoutMs >= 0 ? &tv : NULL);
++    if (err <= 0) return err;
++    int count = 0;
++    for (i = 0; i < pollFdsCount; i++) {
++        if (FD_ISSET(pollFds[i].fd, &readFds))  { pollFds[i].revents |= POLLIN;  count++; }
++        if (FD_ISSET(pollFds[i].fd, &writeFds)) { pollFds[i].revents |= POLLOUT; count++; }
++        if (FD_ISSET(pollFds[i].fd, &exceptFds)) { pollFds[i].revents |= POLLERR; count++; }
++    }
++    return count;
+ #else
+     return poll(pollFds, pollFdsCount, timeoutMs);
+ #endif
+@@ -652,6 +676,10 @@ static bool isPrivateNetworkAddressV4(struct sockaddr_in* address, bool matchCGN
+     if ((addr & 0xFF000000) == 0x0A000000) {
+         return true;
+     }
++    // 127.0.0.0/8 (loopback)
++    else if ((addr & 0xFF000000) == 0x7F000000) {
++        return true;
++    }
+     // 172.16.0.0/12
+     else if ((addr & 0xFFF00000) == 0xAC100000) {
+         return true;
+diff --git a/src/RtspConnection.c b/src/RtspConnection.c
+index 33b1d43..eb1f05f 100644
+--- a/src/RtspConnection.c
++++ b/src/RtspConnection.c
+@@ -985,7 +985,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
+     }
+     else {
+         PltSafeStrcpy(urlAddr, sizeof(urlAddr), "0.0.0.0");
+-        snprintf(rtspTargetUrl, sizeof(rtspTargetUrl), "rtsp%s://%s:%u", useEnet ? "ru" : "", urlAddr, RtspPortNumber);
++        snprintf(rtspTargetUrl, sizeof(rtspTargetUrl), "rtsp%s://127.0.0.1:%u", useEnet ? "ru" : "", RtspPortNumber);
+     }
+ 
+     switch (AppVersionQuad[0]) {

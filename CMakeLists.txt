@@ -23,6 +23,18 @@ if (PLATFORM_IOS OR PLATFORM_TVOS OR PLATFORM_VISIONOS)
     # set(ENABLE_ARC OFF)
 endif ()
 
+# Switch 1 (moonlight-wg): extern/borealis and extern/moonlight-common-c are the
+# upstream submodules; the few changes the in-app WireGuard tunnel needs are
+# kept as patch files and applied here (idempotent).
+if (PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2)
+    execute_process(
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/apply-submodule-patches.sh
+        RESULT_VARIABLE MOONLIGHT_PATCH_RESULT)
+    if (NOT MOONLIGHT_PATCH_RESULT EQUAL 0)
+        message(FATAL_ERROR "scripts/apply-submodule-patches.sh failed")
+    endif ()
+endif ()
+
 # toolchain
 include(${EXTERN_PATH}/cmake/toolchain.cmake)
 

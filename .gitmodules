@@ -1,15 +1,12 @@
 [submodule "extern/borealis"]
 	path = extern/borealis
-	url = https://github.com/SachD-Av/borealis.git
-	branch = wireguard
+	url = https://github.com/XITRIX/borealis.git
 [submodule "extern/moonlight-common-c"]
 	path = extern/moonlight-common-c
-	url = https://github.com/SachD-Av/moonlight-common-c.git
-	branch = wireguard
-[submodule "extern/wg-switch"]
-	path = extern/wg-switch
-	url = https://github.com/SachD-Av/wg-switch.git
-	branch = master
+	url = https://github.com/XITRIX/moonlight-common-c.git
+[submodule "extern/wg-switch/library/wg-nx/library/lwip"]
+	path = extern/wg-switch/library/wg-nx/library/lwip
+	url = https://github.com/lwip-tcpip/lwip.git
 [submodule "extern/CImg"]
 	path = extern/CImg
 	url = https://github.com/XITRIX/CImg.git
